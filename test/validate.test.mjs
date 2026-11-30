@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { formatIso } from "../lib/time.js";
+import { decodeThumbnail } from "../lib/thumbnail.js";
+import { validateInstruction, validateThumbnail } from "../lib/validate.js";
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+function base(overrides = {}) {
+  return {
+    video: "clip.mp4",
+    video_path: "videos/clip.mp4",
+    frame: 10,
+    timestamp_sec: 0.417,
+    action: "caption",
+    params: { text: "  hello  ", duration_sec: 1.5 },
+    region: { type: "point", x: 0.2, y: 0.3, color: "#ff3b30" },
+    drawing: [{ type: "point", x: 0.2, y: 0.3, color: "#ff3b30", stroke_width: 0.006 }],
+    thumbnail_data_url: `data:image/png;base64,${PNG}`,
+    ...overrides,
+  };
+}
+
+test("accepts a complete caption and trims text without adding fields", () => {
+  const { missing, cleaned } = validateInstruction(base());
+  assert.deepEqual(missing, []);
+  assert.equal(cleaned.params.text, "hello");
+  assert.equal(cleaned.params.duration_sec, 1.5);
+  assert.deepEqual(Object.keys(cleaned.params).sort(), ["duration_sec", "text"]);
+  assert.equal(cleaned.frame, 10);
+  assert.equal(cleaned.timestamp_sec, 0.417);
+  assert.equal(validateThumbnail(base().thumbnail_data_url), true);
+  assert.ok(decodeThumbnail(base().thumbnail_data_url));
+});
+
+test("lists every missing field and does not invent defaults", () => {
+  const { missing, cleaned } = validateInstruction({
+    video: "",
+    action: "zoom",
+    params: {},
+    region: null,
+    drawing: "nope",
+  });
+  assert.ok(missing.includes("video"));
+  assert.ok(missing.includes("frame"));
+  assert.ok(missing.includes("timestamp_sec"));
+  assert.ok(missing.includes("params.factor"));
+  assert.ok(missing.includes("params.duration_sec"));
+  assert.ok(missing.includes("region"));
+  assert.ok(missing.includes("drawing"));
+  assert.equal(cleaned.params.factor, undefined);
+  assert.equal(cleaned.params.duration_sec, undefined);
+  assert.equal(cleaned.params.preset, undefined);
+});
+
+test("rejects a zero factor, a bad preset, and an end that is not after the start", () => {
+  const speed = validateInstruction(base({
+    action: "speed_change",
+    params: { factor: 0, end_frame: 10, end_timestamp_sec: 0.417 },
+  }));
+  assert.ok(speed.missing.includes("params.factor"));
+  assert.ok(speed.missing.includes("params.end_frame"));
+  assert.ok(speed.missing.includes("params.end_timestamp_sec"));
+
+  const grade = validateInstruction(base({
+    action: "color_grade",
+    params: { preset: "cinematic" },
+  }));
+  assert.deepEqual(grade.missing, ["params.preset"]);
+  assert.equal(grade.cleaned.params.preset, undefined);
+});
+
+test("checks region geometry and does not treat booleans as numbers", () => {
+  const box = validateInstruction(base({
+    region: { type: "box", x: 0, y: 0, w: 0, h: true },
+    drawing: [{ type: "box", x: 0, y: 0, w: 0, h: 0.2 }],
+  }));
+  assert.ok(box.missing.includes("region.w"));
+  assert.ok(box.missing.includes("region.h"));
+  assert.ok(box.missing.includes("drawing[0]"));
+
+  const hand = validateInstruction(base({
+    region: { type: "freehand", points: [{ x: 0.1, y: 0.2 }] },
+    drawing: [],
+  }));
+  assert.ok(hand.missing.includes("region.points"));
+
+  const frame = validateInstruction(base({ frame: true, timestamp_sec: false }));
+  assert.ok(frame.missing.includes("frame"));
+  assert.ok(frame.missing.includes("timestamp_sec"));
+});
+
+test("created_at format uses an America/New_York offset", () => {
+  const stamp = formatIso(new Date("2026-11-30T15:04:05Z"));
+  assert.match(stamp, /^2026-11-30T\d{2}:\d{2}:\d{2}-0[45]:00$/);
+  assert.equal(stamp.includes("T24"), false);
+});
+
+test("thumbnail checks reject non-png payloads", () => {
+  assert.equal(validateThumbnail("data:image/jpeg;base64,aaaa"), false);
+  assert.equal(validateThumbnail(""), false);
+  assert.equal(decodeThumbnail("data:image/png;base64,AAAA"), null);
+});

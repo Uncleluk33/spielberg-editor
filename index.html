@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111316">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Frame Review">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Frame Review — Editing Instructions</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header>
+    <div class="header-row">
+      <h1>Frame Review</h1>
+      <button type="button" id="btn-unlock" hidden>Unlock</button>
+      <button type="button" id="btn-lock" hidden>Lock</button>
+      <label class="file-btn" id="upload-label">
+        Upload video
+        <input id="upload" type="file" accept=".mp4,.mov,.m4v,.webm,video/mp4,video/quicktime,video/webm">
+      </label>
+    </div>
+    <select id="video-select" aria-label="Video"></select>
+    <p id="upload-status" class="hint" role="status"></p>
+  </header>
+  <div class="layout">
+    <div class="player-col">
+      <div class="stage">
+        <div class="stage-inner" id="stage-inner">
+          <video id="video" playsinline webkit-playsinline preload="auto"></video>
+          <canvas id="overlay"></canvas>
+        </div>
+      </div>
+      <div class="transport">
+        <div class="timecode">
+          <div class="now" id="timecode">00:00:00.000 · frame 0</div>
+          <div class="meta" id="meta">—</div>
+        </div>
+        <input class="scrubber" id="scrubber" type="range" min="0" max="0" step="0.001" value="0" aria-label="Seek">
+        <div class="btns transport-btns">
+          <button type="button" id="btn-play">Play</button>
+          <button type="button" id="btn-prev" title="Previous frame">Prev frame</button>
+          <button type="button" id="btn-next" title="Next frame">Next frame</button>
+        </div>
+        <div class="hint keys">Shortcuts: <kbd>Space</kbd> play/pause · <kbd>,</kbd> <kbd>.</kbd> or arrows step a frame · <kbd>Z</kbd> undo</div>
+      </div>
+    </div>
+    <aside>
+      <section>
+        <h2>Draw on this frame</h2>
+        <div class="tools">
+          <button type="button" data-tool="point" class="active">Point</button>
+          <button type="button" data-tool="freehand">Freehand</button>
+          <button type="button" data-tool="arrow">Arrow</button>
+          <button type="button" data-tool="box">Box</button>
+          <button type="button" data-tool="circle">Circle</button>
+        </div>
+        <div class="row color-row">
+          <label class="field"><span>Color</span><input type="color" id="stroke-color" value="#ff3b30" aria-label="Stroke color"></label>
+          <div class="btns">
+            <button type="button" id="btn-undo">Undo</button>
+            <button type="button" id="btn-clear">Clear</button>
+          </div>
+        </div>
+        <div id="region-status" class="missing">No region yet — tap a point or draw a shape.</div>
+      </section>
+      <section>
+        <h2>Action</h2>
+        <label class="field"><span>Type</span>
+          <select id="action" class="field">
+            <option value="">Select an action…</option>
+            <option value="cut">Cut</option>
+            <option value="zoom">Zoom</option>
+            <option value="caption">Caption</option>
+            <option value="color_grade">Color grade</option>
+            <option value="speed_change">Speed change</option>
+          </select>
+        </label>
+        <div id="params"></div>
+        <div class="errors" id="errors" role="alert"></div>
+        <button type="button" class="primary" id="btn-save">Save instruction</button>
+      </section>
+      <section class="list-wrap">
+        <h2>Saved instructions</h2>
+        <div id="instruction-list"><div class="empty">None yet.</div></div>
+      </section>
+    </aside>
+  </div>
+  <div id="passcode-dialog" class="dialog" hidden>
+    <form id="passcode-form" class="dialog-card">
+      <h2>Editor passcode</h2>
+      <p>Uploads, saves, and deletes on this deployment need the editor passcode. It stays in this browser after you enter it once.</p>
+      <label class="field"><span>Passcode</span>
+        <input id="passcode-input" type="password" autocomplete="current-password" required>
+      </label>
+      <p id="passcode-error" class="warn"></p>
+      <div class="btns">
+        <button type="submit" class="primary">Unlock</button>
+        <button type="button" id="passcode-cancel">Cancel</button>
+      </div>
+    </form>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
