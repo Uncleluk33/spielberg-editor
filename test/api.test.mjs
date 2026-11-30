@@ -336,6 +336,16 @@ test("local server stores videos, validates instructions, and serves byte ranges
     });
     assert.equal(broke.status, 502);
     assert.equal(broke.data.error, "Transcription failed.");
+    globalThis.__spielbergTranscribe = async () => {
+      throw new Error("AI Gateway requires a valid credit card on file");
+    };
+    const unavailable = await jsonRequest(`${server.url}/api/transcribe`, {
+      method: "POST",
+      headers: { "content-type": "audio/webm" },
+      body: Uint8Array.from([9]),
+    });
+    assert.equal(unavailable.status, 503);
+    assert.equal(unavailable.data.error, "Transcription isn't available.");
   } finally {
     delete globalThis.__spielbergTranscribe;
   }

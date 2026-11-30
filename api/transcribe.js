@@ -35,9 +35,10 @@ export async function POST(request) {
     if (!text) return json(422, { ok: false, error: "Transcription was empty." });
     return json(200, { ok: true, text });
   } catch (error) {
-    const unavailable = error && error.code === "unavailable";
     const detail = redactError(error);
     console.error("transcribe:", detail.slice(0, 400));
+    const unavailable = (error && error.code === "unavailable")
+      || /credit card|no authentication|isn't available|not available/i.test(detail);
     return json(unavailable ? 503 : 502, {
       ok: false,
       error: unavailable ? "Transcription isn't available." : "Transcription failed.",
