@@ -8,35 +8,35 @@ import {
 } from "./lib/validate.js";
 
 const PASSCODE_KEY = "frame-review-editor-passcode";
+const VOICE_UNAVAILABLE = "Voice input isn't available in this browser. Tap the text box and use the keyboard's microphone to dictate.";
+const THUMB_W = 48;
 
 const videoEl = document.getElementById("video");
+const thumbVideo = document.getElementById("thumb-video");
 const canvas = document.getElementById("overlay");
 const ctx = canvas.getContext("2d");
 const stageInner = document.getElementById("stage-inner");
-const selectEl = document.getElementById("video-select");
-const scrubber = document.getElementById("scrubber");
-const timecodeEl = document.getElementById("timecode");
-const metaEl = document.getElementById("meta");
-const paramsEl = document.getElementById("params");
-const actionEl = document.getElementById("action");
 const notesEl = document.getElementById("notes");
 const errorsEl = document.getElementById("errors");
-const listEl = document.getElementById("instruction-list");
 const regionStatus = document.getElementById("region-status");
 const playBtn = document.getElementById("btn-play");
-const uploadInput = document.getElementById("upload");
-const uploadStatus = document.getElementById("upload-status");
-const passcodeDialog = document.getElementById("passcode-dialog");
-const passcodeForm = document.getElementById("passcode-form");
-const passcodeInput = document.getElementById("passcode-input");
-const passcodeError = document.getElementById("passcode-error");
+const timecodeEl = document.getElementById("timecode");
+const frameLabel = document.getElementById("frame-label");
+const timelineView = document.getElementById("timeline-view");
+const timelineShift = document.getElementById("timeline-shift");
+const filmstrip = document.getElementById("filmstrip");
+const toolSheet = document.getElementById("tool-sheet");
+const detailSheet = document.getElementById("detail-sheet");
+const backdrop = document.getElementById("sheet-backdrop");
+const clipMenu = document.getElementById("clip-menu");
+const voiceStatus = document.getElementById("voice-status");
 
 const state = {
   videos: [],
   current: null,
   fps: 30,
   duration: 0,
-  frames: 0,
+  frames: 1,
   tool: "point",
   color: "#ff3b30",
   drawing: [],
@@ -44,11 +44,38 @@ const state = {
   region: null,
   instructions: [],
   seeking: false,
-  draggingScrubber: false,
   saving: false,
   passcodeRequired: false,
   authorized: true,
+  drawingMode: false,
+  sheetAction: "",
+  trimIn: null,
+  trimInTime: null,
+  trimOut: null,
+  trimOutTime: null,
+  detailId: null,
+  pxPerFrame: 8,
+  thumbStep: 1,
+  noteSource: "",
 };
+
+const SHEET_TITLES = {
+  trim: "Trim",
+  cut: "Cut",
+  caption: "Caption",
+  note: "Notes for Spielberg",
+  zoom: "Zoom",
+  color_grade: "Color grade",
+  speed_change: "Speed change",
+};
+
+let recognition = null;
+let listening = false;
+let userStopped = false;
+let voiceBase = "";
+let toastTimer = 0;
+let thumbToken = 0;
+let drag = null;
 
 function $(id) { return document.getElementById(id); }
 
@@ -57,56 +84,47 @@ function pad(n, w) {
   return n.length >= w ? n : new Array(w - n.length + 1).join("0") + n;
 }
 
-function formatTime(sec) {
+function formatClock(sec) {
   if (!isFinite(sec) || sec < 0) sec = 0;
-  const ms = Math.round(sec * 1000);
-  const s = Math.floor(ms / 1000);
+  const cs = Math.round(sec * 100);
+  const s = Math.floor(cs / 100);
   const m = Math.floor(s / 60);
-  const h = Math.floor(m / 60);
-  return `${pad(h, 2)}:${pad(m % 60, 2)}:${pad(s % 60, 2)}.${pad(ms % 1000, 3)}`;
-}
-
-function formatBytes(n) {
-  if (!Number.isFinite(n)) return "";
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${pad(m, 2)}:${pad(s % 60, 2)}.${pad(cs % 100, 2)}`;
 }
 
 function currentFrame() {
-  return Math.max(0, Math.round(videoEl.currentTime * state.fps));
+  return Math.max(0, Math.round((videoEl.currentTime || 0) * state.fps));
 }
 
-function updateTimecode() {
+function roundTime(frame) {
+  const f = frame == null ? currentFrame() : frame;
+  return Math.round((f / state.fps) * 1000) / 1000;
+}
+
+function updateReadout() {
   let frame = currentFrame();
-  if (state.frames) frame = Math.min(frame, state.frames - 1);
-  timecodeEl.textContent = `${formatTime(videoEl.currentTime)} · frame ${frame}`;
-  if (!state.draggingScrubber && !state.seeking) scrubber.value = String(videoEl.currentTime || 0);
+  if (state.frames) frame = Math.min(frame, Math.max(0, state.frames - 1));
+  timecodeEl.textContent = `${formatClock(videoEl.currentTime || 0)} / ${formatClock(state.duration || 0)}`;
+  frameLabel.textContent = `frame ${frame}`;
+  layoutTimeline();
 }
 
-function setMeta() {
-  const video = state.current;
-  if (!video) {
-    metaEl.textContent = "—";
-    return;
+function setRegionStatus() {
+  if (state.region) {
+    regionStatus.className = "";
+    regionStatus.textContent = `Region: ${state.region.type} on frame ${currentFrame()}.`;
+  } else {
+    regionStatus.className = "missing";
+    regionStatus.textContent = "No region yet — draw on the preview.";
   }
-  const bits = [];
-  if (video.width && video.height) bits.push(`${video.width}×${video.height}`);
-  bits.push(`${Math.round(state.fps * 1000) / 1000} fps`);
-  if (state.frames) bits.push(`${state.frames} frames`);
-  bits.push(formatTime(state.duration));
-  metaEl.textContent = bits.join(" · ");
 }
 
 function resizeStage() {
-  const vw = videoEl.videoWidth || 16;
-  const vh = videoEl.videoHeight || 9;
-  const narrow = window.matchMedia("(max-width: 800px)").matches;
-  const stage = stageInner.parentElement.getBoundingClientRect();
-  const maxW = Math.max(160, narrow ? stage.width : Math.max(0, stage.width - 16));
-  const maxH = narrow
-    ? Math.max(160, Math.round(window.innerHeight * 0.42))
-    : Math.max(160, stage.height - 16);
+  const vw = videoEl.videoWidth || 9;
+  const vh = videoEl.videoHeight || 16;
+  const stage = document.getElementById("stage").getBoundingClientRect();
+  const maxW = Math.max(80, stage.width);
+  const maxH = Math.max(80, stage.height);
   let scale = Math.min(maxW / vw, maxH / vh);
   if (!isFinite(scale) || scale <= 0) scale = 0.1;
   stageInner.style.width = `${Math.round(vw * scale)}px`;
@@ -119,9 +137,10 @@ function resizeStage() {
 function videoPointFromEvent(ev) {
   const rect = canvas.getBoundingClientRect();
   if (!rect.width || !rect.height || !canvas.width) return null;
-  const x = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
-  const y = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
-  return { x, y };
+  return {
+    x: Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)),
+    y: Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height)),
+  };
 }
 
 function drawShape(c, shape, w, h) {
@@ -184,16 +203,6 @@ function redraw() {
   if (state.draft) drawShape(ctx, state.draft, canvas.width, canvas.height);
 }
 
-function setRegionStatus() {
-  if (state.region) {
-    regionStatus.className = "";
-    regionStatus.textContent = `Region: ${state.region.type} on frame ${currentFrame()}.`;
-  } else {
-    regionStatus.className = "missing";
-    regionStatus.textContent = "No region yet — tap a point or draw a shape.";
-  }
-}
-
 function commitShape(shape) {
   if (!shape) return;
   shape.color = state.color;
@@ -210,8 +219,9 @@ function normalizeBox(x1, y1, x2, y2) {
 }
 
 canvas.addEventListener("pointerdown", (ev) => {
+  if (!state.drawingMode) return;
   ev.preventDefault();
-  if (videoEl.paused === false) videoEl.pause();
+  if (!videoEl.paused) videoEl.pause();
   const p = videoPointFromEvent(ev);
   if (!p) return;
   canvas.setPointerCapture(ev.pointerId);
@@ -219,15 +229,10 @@ canvas.addEventListener("pointerdown", (ev) => {
     commitShape({ type: "point", x: p.x, y: p.y });
     return;
   }
-  if (state.tool === "freehand") {
-    state.draft = { type: "freehand", points: [{ x: p.x, y: p.y }], color: state.color, stroke_width: 0.006 };
-  } else if (state.tool === "arrow") {
-    state.draft = { type: "arrow", x1: p.x, y1: p.y, x2: p.x, y2: p.y, color: state.color, stroke_width: 0.006 };
-  } else if (state.tool === "box") {
-    state.draft = { type: "box", x: p.x, y: p.y, w: 0, h: 0, _sx: p.x, _sy: p.y, color: state.color, stroke_width: 0.006 };
-  } else if (state.tool === "circle") {
-    state.draft = { type: "circle", cx: p.x, cy: p.y, rx: 0, ry: 0, color: state.color, stroke_width: 0.006 };
-  }
+  if (state.tool === "freehand") state.draft = { type: "freehand", points: [p], color: state.color, stroke_width: 0.006 };
+  else if (state.tool === "arrow") state.draft = { type: "arrow", x1: p.x, y1: p.y, x2: p.x, y2: p.y, color: state.color, stroke_width: 0.006 };
+  else if (state.tool === "box") state.draft = { type: "box", x: p.x, y: p.y, w: 0, h: 0, _sx: p.x, _sy: p.y, color: state.color, stroke_width: 0.006 };
+  else if (state.tool === "circle") state.draft = { type: "circle", cx: p.x, cy: p.y, rx: 0, ry: 0, color: state.color, stroke_width: 0.006 };
   redraw();
 }, { passive: false });
 
@@ -237,16 +242,11 @@ canvas.addEventListener("pointermove", (ev) => {
   const p = videoPointFromEvent(ev);
   if (!p) return;
   const draft = state.draft;
-  if (draft.type === "freehand") draft.points.push({ x: p.x, y: p.y });
-  else if (draft.type === "arrow") {
-    draft.x2 = p.x;
-    draft.y2 = p.y;
-  } else if (draft.type === "box") {
+  if (draft.type === "freehand") draft.points.push(p);
+  else if (draft.type === "arrow") { draft.x2 = p.x; draft.y2 = p.y; }
+  else if (draft.type === "box") {
     const box = normalizeBox(draft._sx, draft._sy, p.x, p.y);
-    draft.x = box.x;
-    draft.y = box.y;
-    draft.w = box.w;
-    draft.h = box.h;
+    draft.x = box.x; draft.y = box.y; draft.w = box.w; draft.h = box.h;
   } else if (draft.type === "circle") {
     draft.rx = Math.abs(p.x - draft.cx);
     draft.ry = Math.abs(p.y - draft.cy);
@@ -260,60 +260,25 @@ function finishDraft() {
   if (draft.type === "box") {
     delete draft._sx;
     delete draft._sy;
-    if (draft.w <= 0 || draft.h <= 0) {
-      state.draft = null;
-      redraw();
-      return;
-    }
+    if (draft.w <= 0 || draft.h <= 0) { state.draft = null; redraw(); return; }
   }
-  if (draft.type === "circle" && (draft.rx <= 0 || draft.ry <= 0)) {
-    state.draft = null;
-    redraw();
-    return;
-  }
-  if (draft.type === "arrow" && draft.x1 === draft.x2 && draft.y1 === draft.y2) {
-    state.draft = null;
-    redraw();
-    return;
-  }
-  if (draft.type === "freehand" && (!draft.points || draft.points.length < 2)) {
-    state.draft = null;
-    redraw();
-    return;
-  }
+  if (draft.type === "circle" && (draft.rx <= 0 || draft.ry <= 0)) { state.draft = null; redraw(); return; }
+  if (draft.type === "arrow" && draft.x1 === draft.x2 && draft.y1 === draft.y2) { state.draft = null; redraw(); return; }
+  if (draft.type === "freehand" && (!draft.points || draft.points.length < 2)) { state.draft = null; redraw(); return; }
   commitShape(draft);
 }
 
 canvas.addEventListener("pointerup", finishDraft);
-canvas.addEventListener("pointercancel", () => {
-  state.draft = null;
-  redraw();
-});
-canvas.addEventListener("touchmove", (ev) => {
-  ev.preventDefault();
-}, { passive: false });
+canvas.addEventListener("pointercancel", () => { state.draft = null; redraw(); });
+canvas.addEventListener("touchmove", (ev) => { if (state.drawingMode) ev.preventDefault(); }, { passive: false });
 
-document.querySelectorAll("[data-tool]").forEach((btn) => {
+document.querySelectorAll("[data-draw]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    state.tool = btn.getAttribute("data-tool");
-    document.querySelectorAll("[data-tool]").forEach((other) => {
-      other.classList.toggle("active", other === btn);
-    });
+    state.tool = btn.getAttribute("data-draw");
+    document.querySelectorAll("[data-draw]").forEach((other) => other.classList.toggle("active", other === btn));
   });
 });
-
-$("stroke-color").addEventListener("input", (ev) => {
-  state.color = ev.target.value;
-});
-
-$("btn-undo").addEventListener("click", () => {
-  state.drawing.pop();
-  state.region = state.drawing.length ? state.drawing[state.drawing.length - 1] : null;
-  state.draft = null;
-  redraw();
-  setRegionStatus();
-});
-
+$("stroke-color").addEventListener("input", (ev) => { state.color = ev.target.value; });
 $("btn-clear").addEventListener("click", () => {
   state.drawing = [];
   state.region = null;
@@ -321,68 +286,69 @@ $("btn-clear").addEventListener("click", () => {
   redraw();
   setRegionStatus();
 });
+function undoStroke() {
+  state.drawing.pop();
+  state.region = state.drawing.length ? state.drawing[state.drawing.length - 1] : null;
+  state.draft = null;
+  redraw();
+  setRegionStatus();
+}
+$("btn-undo").addEventListener("click", undoStroke);
+
+function setDrawingMode(on) {
+  state.drawingMode = on;
+  document.body.classList.toggle("drawing", on);
+  $("draw-bar").hidden = !on;
+  $("btn-draw").textContent = on ? "Drawing" : "Draw";
+  $("btn-draw").setAttribute("aria-pressed", on ? "true" : "false");
+}
+$("btn-draw").addEventListener("click", () => setDrawingMode(!state.drawingMode));
+$("btn-draw-done").addEventListener("click", () => setDrawingMode(false));
 
 function seekToFrame(frame) {
   if (!state.fps) return;
   if (frame < 0) frame = 0;
-  if (state.frames) frame = Math.min(frame, state.frames - 1);
+  const max = state.frames ? state.frames - 1 : frame;
+  if (frame > max) frame = Math.max(0, max);
   state.seeking = true;
   videoEl.pause();
-  videoEl.currentTime = frame / state.fps;
+  const next = frame / state.fps;
+  if (Math.abs((videoEl.currentTime || 0) - next) < 0.0001) {
+    state.seeking = false;
+    updateReadout();
+    return;
+  }
+  videoEl.currentTime = next;
 }
 
-function step(delta) {
-  seekToFrame(currentFrame() + delta);
-}
-
+function step(delta) { seekToFrame(currentFrame() + delta); }
 $("btn-prev").addEventListener("click", () => step(-1));
 $("btn-next").addEventListener("click", () => step(1));
 playBtn.addEventListener("click", () => {
+  if (!state.current) return;
   if (videoEl.paused) videoEl.play();
   else videoEl.pause();
 });
-
-videoEl.addEventListener("play", () => { playBtn.textContent = "Pause"; });
-videoEl.addEventListener("pause", () => { playBtn.textContent = "Play"; });
-videoEl.addEventListener("timeupdate", updateTimecode);
-videoEl.addEventListener("seeked", () => {
-  state.seeking = false;
-  updateTimecode();
-  setRegionStatus();
-});
+videoEl.addEventListener("play", () => { playBtn.textContent = "Pause"; playBtn.setAttribute("aria-label", "Pause"); });
+videoEl.addEventListener("pause", () => { playBtn.textContent = "Play"; playBtn.setAttribute("aria-label", "Play"); });
+videoEl.addEventListener("timeupdate", updateReadout);
+videoEl.addEventListener("seeked", () => { state.seeking = false; updateReadout(); setRegionStatus(); });
 videoEl.addEventListener("loadedmetadata", () => {
   if (videoEl.duration && isFinite(videoEl.duration)) {
     state.duration = videoEl.duration;
-    if (!state.frames) state.frames = Math.max(1, Math.round(state.duration * state.fps));
+    if (!state.frames || state.frames < 2) state.frames = Math.max(1, Math.round(state.duration * state.fps));
   }
-  if (state.current) {
-    if (!state.current.width) state.current.width = videoEl.videoWidth;
-    if (!state.current.height) state.current.height = videoEl.videoHeight;
-  }
-  scrubber.max = String(state.duration || videoEl.duration || 0);
-  scrubber.step = String(1 / state.fps);
   resizeStage();
-  setMeta();
-  updateTimecode();
+  updateReadout();
+  buildFilmstrip();
 });
-videoEl.addEventListener("error", () => {
-  metaEl.textContent = "Could not load this video in the browser.";
-});
-
-scrubber.addEventListener("pointerdown", () => { state.draggingScrubber = true; });
-scrubber.addEventListener("pointerup", () => { state.draggingScrubber = false; });
-scrubber.addEventListener("input", () => {
-  videoEl.pause();
-  videoEl.currentTime = Number(scrubber.value);
-  updateTimecode();
-});
-
-window.addEventListener("resize", resizeStage);
+videoEl.addEventListener("error", () => { frameLabel.textContent = "Could not load this video."; });
+window.addEventListener("resize", () => { resizeStage(); layoutTimeline(); });
 if (window.visualViewport) window.visualViewport.addEventListener("resize", resizeStage);
 
 document.addEventListener("keydown", (ev) => {
   const tag = (ev.target && ev.target.tagName) || "";
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (ev.target && ev.target.isContentEditable)) return;
   if (ev.code === "Space") {
     ev.preventDefault();
     if (videoEl.paused) videoEl.play();
@@ -395,71 +361,251 @@ document.addEventListener("keydown", (ev) => {
     step(1);
   } else if (ev.key === "z" || ev.key === "Z") {
     ev.preventDefault();
-    $("btn-undo").click();
+    undoStroke();
   }
 });
 
-function paramFields(action) {
-  paramsEl.innerHTML = "";
-  if (!action) return;
-  function field(html) {
-    const wrap = document.createElement("div");
-    wrap.innerHTML = html;
-    paramsEl.appendChild(wrap.firstElementChild || wrap);
-  }
-  if (action === "cut" || action === "speed_change") {
-    if (action === "speed_change") {
-      field('<label class="field"><span>Speed factor (required)</span><input id="p-factor" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="e.g. 0.5 or 2"></label>');
-    }
-    field('<div class="row"><label class="field"><span>End frame (required)</span><input id="p-end-frame" type="number" min="0" step="1" inputmode="numeric"></label><label class="field"><span>End time, seconds (required)</span><input id="p-end-time" type="number" min="0" step="0.001" inputmode="decimal"></label></div>');
-    field('<button type="button" id="p-mark-end">Set end to current frame</button>');
-    $("p-end-frame").addEventListener("input", () => {
-      const f = Number($("p-end-frame").value);
-      if (Number.isFinite(f) && $("p-end-frame").value !== "") {
-        $("p-end-time").value = String(Math.round((f / state.fps) * 1000) / 1000);
-      }
-    });
-    $("p-end-time").addEventListener("input", () => {
-      const t = Number($("p-end-time").value);
-      if (Number.isFinite(t) && $("p-end-time").value !== "") {
-        $("p-end-frame").value = String(Math.round(t * state.fps));
-      }
-    });
-    $("p-mark-end").addEventListener("click", () => {
-      const f = currentFrame();
-      $("p-end-frame").value = String(f);
-      $("p-end-time").value = String(Math.round((f / state.fps) * 1000) / 1000);
-    });
-  } else if (action === "zoom") {
-    field('<label class="field"><span>Zoom factor (required)</span><input id="p-factor" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="e.g. 1.5"></label>');
-    field('<label class="field"><span>Duration, seconds (required)</span><input id="p-duration" type="number" min="0.001" step="0.001" inputmode="decimal"></label>');
-  } else if (action === "caption") {
-    field('<label class="field"><span>Caption text (required; the only text field)</span><textarea id="p-text" placeholder="Caption on this frame"></textarea></label>');
-    field('<label class="field"><span>Duration, seconds (required)</span><input id="p-duration" type="number" min="0.001" step="0.001" inputmode="decimal"></label>');
-  } else if (action === "color_grade") {
-    const opts = ['<option value="">Select a preset…</option>'].concat(
-      COLOR_GRADE_PRESETS.map((preset) => `<option value="${preset}">${COLOR_GRADE_LABELS[preset]}</option>`),
-    ).join("");
-    field(`<label class="field"><span>Preset / adjustment (required)</span><select id="p-preset" class="field">${opts}</select></label>`);
+function planThumbs() {
+  const frames = Math.max(1, state.frames || 1);
+  const maxThumbs = window.innerWidth < 800 ? 32 : 48;
+  const step = Math.max(1, Math.ceil(frames / maxThumbs));
+  const count = Math.ceil(frames / step);
+  return { frames, step, count };
+}
+
+function layoutTimeline() {
+  const plan = planThumbs();
+  state.thumbStep = plan.step;
+  state.pxPerFrame = THUMB_W / plan.step;
+  const width = Math.max(timelineView.clientWidth, plan.count * THUMB_W);
+  timelineShift.style.width = `${width}px`;
+  filmstrip.style.width = `${plan.count * THUMB_W}px`;
+  const x = timelineView.clientWidth / 2 - currentFrame() * state.pxPerFrame;
+  timelineShift.style.transform = `translateX(${x}px)`;
+  document.querySelectorAll(".pill").forEach((pill) => {
+    const frame = Number(pill.getAttribute("data-frame")) || 0;
+    pill.style.left = `${frame * state.pxPerFrame}px`;
+  });
+}
+
+function renderStripSlots(count) {
+  filmstrip.innerHTML = "";
+  for (let i = 0; i < count; i++) {
+    const slot = document.createElement("div");
+    slot.className = "thumb-slot";
+    filmstrip.appendChild(slot);
   }
 }
 
-actionEl.addEventListener("change", () => {
-  paramFields(actionEl.value);
-  hideErrors();
+function seekThumb(video, time) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      video.removeEventListener("seeked", finish);
+      resolve();
+    };
+    video.addEventListener("seeked", finish);
+    try {
+      if (Math.abs((video.currentTime || 0) - time) < 0.02) finish();
+      else video.currentTime = time;
+    } catch {
+      finish();
+    }
+    setTimeout(finish, 700);
+  });
+}
+
+async function buildFilmstrip() {
+  const token = ++thumbToken;
+  const plan = planThumbs();
+  renderStripSlots(plan.count);
+  layoutTimeline();
+  if (!state.current || !videoEl.videoWidth) return;
+  const src = videoEl.currentSrc || videoEl.src;
+  if (!src) return;
+  if (thumbVideo.src !== src) {
+    thumbVideo.crossOrigin = videoEl.crossOrigin;
+    thumbVideo.src = src;
+    await new Promise((resolve) => {
+      const ok = () => { thumbVideo.removeEventListener("loadeddata", ok); resolve(); };
+      thumbVideo.addEventListener("loadeddata", ok);
+      setTimeout(ok, 2500);
+    });
+  }
+  if (token !== thumbToken) return;
+  const aspect = (videoEl.videoHeight || 16) / (videoEl.videoWidth || 9);
+  const h = Math.max(32, Math.round(THUMB_W * aspect));
+  for (let i = 0; i < plan.count; i++) {
+    if (token !== thumbToken) return;
+    const frame = Math.min(plan.frames - 1, i * plan.step);
+    await seekThumb(thumbVideo, frame / state.fps);
+    if (token !== thumbToken) return;
+    const shot = document.createElement("canvas");
+    shot.width = THUMB_W;
+    shot.height = h;
+    try {
+      shot.getContext("2d").drawImage(thumbVideo, 0, 0, THUMB_W, h);
+      const img = document.createElement("img");
+      img.alt = "";
+      img.src = shot.toDataURL("image/jpeg", 0.62);
+      const slot = filmstrip.children[i];
+      if (slot) slot.replaceWith(img);
+    } catch {
+      /* a tainted frame stays a placeholder; scrubbing still works */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+timelineView.addEventListener("pointerdown", (ev) => {
+  if (ev.target.closest(".pill")) return;
+  drag = { x: ev.clientX, frame: currentFrame() };
+  timelineView.setPointerCapture(ev.pointerId);
+  videoEl.pause();
 });
+timelineView.addEventListener("pointermove", (ev) => {
+  if (!drag) return;
+  const dx = ev.clientX - drag.x;
+  seekToFrame(Math.round(drag.frame - dx / state.pxPerFrame));
+});
+function endDrag() { drag = null; }
+timelineView.addEventListener("pointerup", endDrag);
+timelineView.addEventListener("pointercancel", endDrag);
+
+function laneOf(entry) {
+  if (entry.action === "caption") return "caption";
+  if (entry.action === "note") return "notes";
+  return "edits";
+}
+
+function pillText(entry) {
+  const params = entry.params || {};
+  if (entry.action === "caption") return params.text || "Caption";
+  if (entry.action === "note") return entry.notes || "Note";
+  if (entry.action === "trim") return "Trim";
+  if (entry.action === "cut") return "Cut";
+  if (entry.action === "zoom") return "Zoom";
+  if (entry.action === "color_grade") return "Color";
+  if (entry.action === "speed_change") return "Speed";
+  return entry.action || "Edit";
+}
+
+function actionLabel(entry) {
+  const params = entry.params || {};
+  if (entry.action === "cut") return `Cut → frame ${params.end_frame}`;
+  if (entry.action === "zoom") return `Zoom ×${params.factor} for ${params.duration_sec}s`;
+  if (entry.action === "caption") return `Caption “${params.text || ""}” (${params.duration_sec}s)`;
+  if (entry.action === "color_grade") return `Color grade: ${COLOR_GRADE_LABELS[params.preset] || params.preset}`;
+  if (entry.action === "speed_change") return `Speed ×${params.factor} → frame ${params.end_frame}`;
+  if (entry.action === "note") return "Note";
+  if (entry.action === "trim") return `Trim ${params.in_frame}–${params.out_frame}`;
+  return entry.action;
+}
+
+function renderTracks() {
+  ["caption", "notes", "edits"].forEach((name) => {
+    const lane = document.getElementById(`lane-${name}`);
+    lane.querySelectorAll(".pill").forEach((node) => node.remove());
+  });
+  state.instructions.forEach((entry) => {
+    const lane = document.getElementById(`lane-${laneOf(entry)}`);
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = "pill";
+    pill.textContent = pillText(entry);
+    pill.setAttribute("data-id", entry.id);
+    pill.setAttribute("data-frame", String(entry.frame));
+    pill.style.left = `${(Number(entry.frame) || 0) * state.pxPerFrame}px`;
+    lane.appendChild(pill);
+  });
+}
+
+timelineShift.addEventListener("click", (ev) => {
+  const pill = ev.target.closest(".pill");
+  if (!pill) return;
+  ev.stopPropagation();
+  const entry = state.instructions.find((item) => item.id === pill.getAttribute("data-id"));
+  if (!entry) return;
+  seekToFrame(Number(entry.frame) || 0);
+  openDetail(entry);
+});
+
+function openDetail(entry) {
+  state.detailId = entry.id;
+  $("detail-title").textContent = actionLabel(entry);
+  const lines = [
+    `frame ${entry.frame} · ${formatClock(entry.timestamp_sec || 0)}`,
+    entry.region && entry.region.type ? `region: ${entry.region.type}` : "",
+    entry.notes ? entry.notes : "",
+    entry.source === "voice" ? "Spoken note" : "",
+  ].filter(Boolean);
+  $("detail-body").textContent = lines.join("\n");
+  closeSheet();
+  detailSheet.hidden = false;
+  backdrop.hidden = false;
+}
+
+function closeDetail() {
+  detailSheet.hidden = true;
+  if (toolSheet.hidden) backdrop.hidden = true;
+  state.detailId = null;
+}
+
+function syncPair(frameId, timeId) {
+  $(frameId).addEventListener("input", () => {
+    const f = Number($(frameId).value);
+    if ($(frameId).value !== "" && Number.isFinite(f)) $(timeId).value = String(roundTime(f));
+  });
+  $(timeId).addEventListener("input", () => {
+    const t = Number($(timeId).value);
+    if ($(timeId).value !== "" && Number.isFinite(t)) $(frameId).value = String(Math.round(t * state.fps));
+  });
+}
+syncPair("p-end-frame", "p-end-time");
+syncPair("s-end-frame", "s-end-time");
+function markEnd(frameId, timeId) {
+  const f = currentFrame();
+  $(frameId).value = String(f);
+  $(timeId).value = String(roundTime(f));
+}
+$("p-mark-end").addEventListener("click", () => markEnd("p-end-frame", "p-end-time"));
+$("s-mark-end").addEventListener("click", () => markEnd("s-end-frame", "s-end-time"));
+
+function renderTrim() {
+  const inn = state.trimIn == null ? "—" : `frame ${state.trimIn} · ${formatClock(state.trimInTime || 0)}`;
+  const out = state.trimOut == null ? "—" : `frame ${state.trimOut} · ${formatClock(state.trimOutTime || 0)}`;
+  $("trim-readout").textContent = `In ${inn} · Out ${out}`;
+}
+$("trim-set-in").addEventListener("click", () => {
+  state.trimIn = currentFrame();
+  state.trimInTime = roundTime(state.trimIn);
+  renderTrim();
+});
+$("trim-set-out").addEventListener("click", () => {
+  state.trimOut = currentFrame();
+  state.trimOutTime = roundTime(state.trimOut);
+  renderTrim();
+});
+
+function filledNumber(id) {
+  const el = $(id);
+  if (!el || el.value === "") return undefined;
+  const n = Number(el.value);
+  return Number.isFinite(n) ? n : undefined;
+}
 
 function hideErrors() {
   errorsEl.classList.remove("show");
   errorsEl.innerHTML = "";
 }
-
 function describeMissing(key) {
   const labels = {
     action: "an action",
     region: "a target region (draw a shape or tap a point)",
-    "region.type": "a valid region type",
-    drawing: "a drawing list",
+    notes: "notes for Spielberg",
+    source: "a voice source flag",
     thumbnail: "a frame thumbnail",
     video: "a video",
     frame: "a frame number",
@@ -470,49 +616,31 @@ function describeMissing(key) {
     "params.duration_sec": "a duration in seconds greater than 0",
     "params.text": "caption text",
     "params.preset": "a color-grade preset from the list",
-    body: "a JSON body",
+    "params.in_frame": "an in frame",
+    "params.out_frame": "an out frame after the in frame",
+    "params.in_timestamp_sec": "an in time",
+    "params.out_timestamp_sec": "an out time after the in time",
     "network error": "a connection to the server",
   };
   return labels[key] || key.replace(/^params\./, "").replace(/_/g, " ");
 }
-
 function showErrors(missing) {
-  const items = missing.map((key) => `<li><code>${escapeHtml(key)}</code> — ${escapeHtml(describeMissing(key))}</li>`);
-  errorsEl.innerHTML = `<strong>Cannot save. Missing:</strong><ul>${items.join("")}</ul>`;
+  errorsEl.innerHTML = `<strong>Cannot save. Missing:</strong><ul>${missing.map((key) => `<li><code>${escapeHtml(key)}</code> — ${escapeHtml(describeMissing(key))}</li>`).join("")}</ul>`;
   errorsEl.classList.add("show");
 }
-
-function filledNumber(id) {
-  const el = $(id);
-  if (!el || el.value === "") return undefined;
-  const n = Number(el.value);
-  return Number.isFinite(n) ? n : undefined;
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 }
 
 function regionPayload(shape) {
   if (!shape) return null;
   const out = { type: shape.type };
-  if (shape.type === "point") {
-    out.x = shape.x;
-    out.y = shape.y;
-  } else if (shape.type === "box") {
-    out.x = shape.x;
-    out.y = shape.y;
-    out.w = shape.w;
-    out.h = shape.h;
-  } else if (shape.type === "circle") {
-    out.cx = shape.cx;
-    out.cy = shape.cy;
-    out.rx = shape.rx;
-    out.ry = shape.ry;
-  } else if (shape.type === "arrow") {
-    out.x1 = shape.x1;
-    out.y1 = shape.y1;
-    out.x2 = shape.x2;
-    out.y2 = shape.y2;
-  } else if (shape.type === "freehand") {
-    out.points = (shape.points || []).map((p) => ({ x: p.x, y: p.y }));
-  } else return null;
+  if (shape.type === "point") { out.x = shape.x; out.y = shape.y; }
+  else if (shape.type === "box") { out.x = shape.x; out.y = shape.y; out.w = shape.w; out.h = shape.h; }
+  else if (shape.type === "circle") { out.cx = shape.cx; out.cy = shape.cy; out.rx = shape.rx; out.ry = shape.ry; }
+  else if (shape.type === "arrow") { out.x1 = shape.x1; out.y1 = shape.y1; out.x2 = shape.x2; out.y2 = shape.y2; }
+  else if (shape.type === "freehand") out.points = (shape.points || []).map((p) => ({ x: p.x, y: p.y }));
+  else return null;
   if (shape.color) out.color = shape.color;
   if (shape.stroke_width) out.stroke_width = shape.stroke_width;
   return out;
@@ -520,59 +648,65 @@ function regionPayload(shape) {
 
 function captureThumbnail() {
   if (!videoEl.videoWidth) return null;
-  const maxW = 180;
-  const scale = maxW / videoEl.videoWidth;
+  const scale = 180 / videoEl.videoWidth;
   const w = Math.max(1, Math.round(videoEl.videoWidth * scale));
   const h = Math.max(1, Math.round(videoEl.videoHeight * scale));
-  const c = document.createElement("canvas");
-  c.width = w;
-  c.height = h;
-  const cctx = c.getContext("2d");
-  try {
-    cctx.drawImage(videoEl, 0, 0, w, h);
-  } catch {
-    return null;
-  }
-  state.drawing.forEach((shape) => drawShape(cctx, shape, w, h));
-  try {
-    return c.toDataURL("image/png");
-  } catch {
-    return null;
-  }
+  const shot = document.createElement("canvas");
+  shot.width = w;
+  shot.height = h;
+  const c = shot.getContext("2d");
+  try { c.drawImage(videoEl, 0, 0, w, h); } catch { return null; }
+  state.drawing.forEach((shape) => drawShape(c, shape, w, h));
+  try { return shot.toDataURL("image/png"); } catch { return null; }
 }
 
 function buildPayload() {
-  const action = actionEl.value;
+  const action = state.sheetAction || "";
   const params = {};
-  if (action === "cut" || action === "speed_change") {
-    if (action === "speed_change") {
-      const factor = filledNumber("p-factor");
-      if (factor !== undefined) params.factor = factor;
-    }
+  if (action === "cut") {
     const endFrame = filledNumber("p-end-frame");
     const endTime = filledNumber("p-end-time");
     if (endFrame !== undefined) params.end_frame = endFrame;
     if (endTime !== undefined) params.end_timestamp_sec = endTime;
-  } else if (action === "zoom" || action === "caption") {
-    if (action === "zoom") {
-      const factor = filledNumber("p-factor");
-      if (factor !== undefined) params.factor = factor;
-    }
-    if (action === "caption") {
-      const text = $("p-text") ? $("p-text").value.trim() : "";
-      if (text) params.text = text;
-    }
-    const duration = filledNumber("p-duration");
+  } else if (action === "speed_change") {
+    const factor = filledNumber("s-factor");
+    const endFrame = filledNumber("s-end-frame");
+    const endTime = filledNumber("s-end-time");
+    if (factor !== undefined) params.factor = factor;
+    if (endFrame !== undefined) params.end_frame = endFrame;
+    if (endTime !== undefined) params.end_timestamp_sec = endTime;
+  } else if (action === "zoom") {
+    const factor = filledNumber("z-factor");
+    const duration = filledNumber("z-duration");
+    if (factor !== undefined) params.factor = factor;
+    if (duration !== undefined) params.duration_sec = duration;
+  } else if (action === "caption") {
+    const text = $("p-text") ? $("p-text").value.trim() : "";
+    const duration = filledNumber("c-duration");
+    if (text) params.text = text;
     if (duration !== undefined) params.duration_sec = duration;
   } else if (action === "color_grade") {
     const preset = $("p-preset") ? $("p-preset").value : "";
     if (preset) params.preset = preset;
+  } else if (action === "trim") {
+    if (state.trimIn != null) {
+      params.in_frame = state.trimIn;
+      params.in_timestamp_sec = state.trimInTime;
+    }
+    if (state.trimOut != null) {
+      params.out_frame = state.trimOut;
+      params.out_timestamp_sec = state.trimOutTime;
+    }
   }
-  const frame = state.current ? currentFrame() : undefined;
-  const timestamp = state.current ? Math.round((currentFrame() / state.fps) * 1000) / 1000 : undefined;
   const notes = notesEl && typeof notesEl.value === "string" ? notesEl.value : "";
-  const resolvedAction = action || (notes.trim() ? "note" : action);
-  return {
+  const resolvedAction = action || (notes.trim() ? "note" : "");
+  let frame = state.current ? currentFrame() : undefined;
+  let timestamp = state.current ? roundTime() : undefined;
+  if (action === "trim" && state.trimIn != null) {
+    frame = state.trimIn;
+    timestamp = state.trimInTime;
+  }
+  const payload = {
     video: state.current ? state.current.name : "",
     video_path: state.current ? state.current.path : "",
     frame,
@@ -584,6 +718,8 @@ function buildPayload() {
     notes,
     thumbnail_data_url: captureThumbnail(),
   };
+  if (state.noteSource === "voice" && notes.trim()) payload.source = "voice";
+  return payload;
 }
 
 function authHeaders(extra) {
@@ -592,7 +728,6 @@ function authHeaders(extra) {
   if (code) headers["X-Editor-Passcode"] = code;
   return headers;
 }
-
 function needsPasscode(data, status) {
   if (status === 401 || (data && data.passcode)) {
     state.authorized = false;
@@ -602,30 +737,61 @@ function needsPasscode(data, status) {
   }
   return false;
 }
-
 async function readResponse(res) {
-  try {
-    return await res.json();
-  } catch {
-    return null;
-  }
+  try { return await res.json(); } catch { return null; }
 }
+
+function openSheet(action) {
+  stopListening();
+  state.sheetAction = action === "note" ? "" : action;
+  document.querySelectorAll("[data-panel]").forEach((panel) => {
+    panel.hidden = panel.getAttribute("data-panel") !== action;
+  });
+  $("notes-label").textContent = action === "note" ? "Notes for Spielberg" : "Notes for Spielberg (optional)";
+  regionStatus.hidden = action === "note" || action === "trim";
+  $("sheet-title").textContent = SHEET_TITLES[action] || "Edit";
+  hideErrors();
+  closeDetail();
+  $("more-menu").hidden = true;
+  toolSheet.hidden = false;
+  backdrop.hidden = false;
+  document.querySelectorAll(".toolbar .tool").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-action") === action);
+  });
+}
+function closeSheet() {
+  toolSheet.hidden = true;
+  if (detailSheet.hidden) backdrop.hidden = true;
+  document.querySelectorAll(".toolbar .tool").forEach((btn) => btn.classList.remove("active"));
+}
+backdrop.addEventListener("click", () => { closeSheet(); closeDetail(); });
+$("btn-back").addEventListener("click", () => {
+  if (!toolSheet.hidden) { closeSheet(); return; }
+  if (!detailSheet.hidden) { closeDetail(); return; }
+  clipMenu.hidden = false;
+});
+
+document.querySelectorAll(".toolbar [data-action], #more-menu [data-action]").forEach((btn) => {
+  btn.addEventListener("click", () => openSheet(btn.getAttribute("data-action")));
+});
+$("btn-more").addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  $("more-menu").hidden = !$("more-menu").hidden;
+});
+document.addEventListener("click", (ev) => {
+  if (!ev.target.closest("#btn-more") && !ev.target.closest("#more-menu")) $("more-menu").hidden = true;
+});
 
 $("btn-save").addEventListener("click", async () => {
   if (state.saving) return;
   hideErrors();
-  if (state.passcodeRequired && !state.authorized) {
-    openPasscode();
-    return;
-  }
+  if (state.passcodeRequired && !state.authorized) { openPasscode(); return; }
+  stopListening();
   const payload = buildPayload();
   const result = validateInstruction(payload);
   const missing = result.missing.slice();
   if (!validateThumbnail(payload.thumbnail_data_url)) missing.push("thumbnail");
-  if (missing.length) {
-    showErrors(missing);
-    return;
-  }
+  if (missing.length) { showErrors(missing); return; }
   state.saving = true;
   $("btn-save").disabled = true;
   try {
@@ -643,11 +809,20 @@ $("btn-save").addEventListener("click", async () => {
     state.drawing = [];
     state.region = null;
     state.draft = null;
+    state.trimIn = null;
+    state.trimInTime = null;
+    state.trimOut = null;
+    state.trimOutTime = null;
+    state.noteSource = "";
+    notesEl.value = "";
+    ["p-text", "c-duration", "z-factor", "z-duration", "s-factor", "p-end-frame", "p-end-time", "s-end-frame", "s-end-time"].forEach((id) => {
+      if ($(id)) $(id).value = "";
+    });
+    if ($("p-preset")) $("p-preset").value = "";
+    renderTrim();
     redraw();
     setRegionStatus();
-    actionEl.value = "";
-    paramFields("");
-    if (notesEl) notesEl.value = "";
+    closeSheet();
     loadInstructions();
   } catch {
     showErrors(["network error"]);
@@ -657,170 +832,237 @@ $("btn-save").addEventListener("click", async () => {
   }
 });
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (ch) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  })[ch]);
-}
-
-function actionLabel(entry) {
-  const params = entry.params || {};
-  if (entry.action === "cut") return `Cut → frame ${params.end_frame} (${formatTime(params.end_timestamp_sec)})`;
-  if (entry.action === "zoom") return `Zoom ×${params.factor} for ${params.duration_sec}s`;
-  if (entry.action === "caption") return `Caption “${params.text || ""}” (${params.duration_sec}s)`;
-  if (entry.action === "color_grade") return `Color grade: ${COLOR_GRADE_LABELS[params.preset] || params.preset}`;
-  if (entry.action === "speed_change") return `Speed ×${params.factor} → frame ${params.end_frame}`;
-  if (entry.action === "note") return "Note";
-  return entry.action;
-}
-
-function renderList() {
-  if (!state.instructions.length) {
-    listEl.innerHTML = '<div class="empty">None yet.</div>';
-    return;
-  }
-  listEl.innerHTML = state.instructions.map((entry) => {
-    const thumb = entry.thumbnail_path ? `/api/file?path=${encodeURIComponent(entry.thumbnail_path)}` : "";
-    const regionType = entry.region && entry.region.type ? entry.region.type : "none";
-    return `<div class="item" data-id="${escapeHtml(entry.id)}" data-frame="${entry.frame}">` +
-      (thumb ? `<img alt="" src="${escapeHtml(thumb)}">` : '<div class="thumb-missing"></div>') +
-      `<div class="info"><strong>${escapeHtml(actionLabel(entry))}</strong>` +
-      `<span>frame ${entry.frame} · ${formatTime(entry.timestamp_sec)} · region: ${escapeHtml(regionType)}</span>` +
-      (entry.notes ? `<span class="notes">${escapeHtml(entry.notes)}</span>` : "") +
-      `</div>` +
-      `<button type="button" class="danger" data-delete="${escapeHtml(entry.id)}">Delete</button></div>`;
-  }).join("");
-}
-
-listEl.addEventListener("click", async (ev) => {
-  const del = ev.target.closest("[data-delete]");
-  if (del) {
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (state.passcodeRequired && !state.authorized) {
-      openPasscode();
-      return;
-    }
-    const id = del.getAttribute("data-delete");
-    const videoName = state.current && state.current.name;
-    try {
-      const res = await fetch(`/api/instructions?video=${encodeURIComponent(videoName)}&id=${encodeURIComponent(id)}`, {
-        method: "DELETE",
-        headers: authHeaders(),
-      });
-      const data = await readResponse(res);
-      if (needsPasscode(data, res.status)) return;
-      if (!res.ok) {
-        showErrors((data && data.missing) || [data && data.error ? data.error : "delete failed"]);
-        return;
-      }
-      loadInstructions();
-    } catch {
-      showErrors(["network error"]);
-    }
-    return;
-  }
-  const item = ev.target.closest(".item");
-  if (!item) return;
-  seekToFrame(Number(item.getAttribute("data-frame")));
-});
-
 async function loadInstructions() {
-  if (!state.current) return;
+  if (!state.current) { state.instructions = []; renderTracks(); return; }
   try {
     const res = await fetch(`/api/instructions?video=${encodeURIComponent(state.current.name)}`);
     const data = await readResponse(res);
     state.instructions = (data && data.instructions) || [];
-    renderList();
   } catch {
     state.instructions = [];
-    renderList();
+  }
+  renderTracks();
+  layoutTimeline();
+}
+
+$("detail-delete").addEventListener("click", async () => {
+  if (!state.detailId || !state.current) return;
+  if (state.passcodeRequired && !state.authorized) { openPasscode(); return; }
+  try {
+    const res = await fetch(`/api/instructions?video=${encodeURIComponent(state.current.name)}&id=${encodeURIComponent(state.detailId)}`, {
+      method: "DELETE",
+      headers: authHeaders(),
+    });
+    const data = await readResponse(res);
+    if (needsPasscode(data, res.status)) return;
+    closeDetail();
+    loadInstructions();
+  } catch {
+    toast("Could not delete that instruction.");
+  }
+});
+
+function toast(message) {
+  const el = $("toast");
+  el.textContent = message;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+}
+
+$("btn-send").addEventListener("click", async () => {
+  if (!state.current) { toast("Upload a clip first."); return; }
+  if (state.passcodeRequired && !state.authorized) { openPasscode(); return; }
+  try {
+    const res = await fetch(`/api/ready?video=${encodeURIComponent(state.current.name)}`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: "{}",
+    });
+    const data = await readResponse(res);
+    if (needsPasscode(data, res.status)) return;
+    if (!res.ok || !data || !data.ok) {
+      toast((data && data.error) || "Could not mark this clip ready.");
+      return;
+    }
+    toast("Marked ready for Spielberg");
+  } catch {
+    toast("Could not mark this clip ready.");
+  }
+});
+
+const SpeechApi = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+function setMicUI(on) {
+  ["btn-mic", "btn-mic-notes"].forEach((id) => {
+    const btn = $(id);
+    if (!btn) return;
+    btn.classList.toggle("live", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  if (on) {
+    voiceStatus.hidden = false;
+    voiceStatus.textContent = "Listening… tap the mic again to stop.";
+  } else if (voiceStatus.textContent.indexOf("Listening") === 0) {
+    voiceStatus.hidden = true;
+    voiceStatus.textContent = "";
   }
 }
 
-function queryVideo() {
-  const q = new URLSearchParams(window.location.search);
-  return q.get("video") || q.get("path") || "";
+function showVoiceUnavailable() {
+  voiceStatus.hidden = false;
+  voiceStatus.textContent = VOICE_UNAVAILABLE;
+  setMicUI(false);
 }
 
+function applyVoiceResult(event) {
+  let finalText = "";
+  let interim = "";
+  for (let i = 0; i < event.results.length; i++) {
+    const text = event.results[i][0] ? event.results[i][0].transcript : "";
+    if (event.results[i].isFinal) finalText += text;
+    else interim += text;
+  }
+  const spoken = `${finalText}${interim}`.replace(/\s+/g, " ").trim();
+  const prefix = voiceBase.trim();
+  notesEl.value = [prefix, spoken].filter(Boolean).join(" ");
+  if (spoken) state.noteSource = "voice";
+}
+
+function ensureRecognition() {
+  if (!SpeechApi) return null;
+  if (recognition) return recognition;
+  const rec = new SpeechApi();
+  rec.lang = "en-US";
+  rec.interimResults = true;
+  rec.continuous = true;
+  rec.onresult = applyVoiceResult;
+  rec.onerror = (event) => {
+    const code = event && event.error;
+    if (code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture") {
+      userStopped = true;
+      listening = false;
+      showVoiceUnavailable();
+    }
+  };
+  rec.onend = () => {
+    voiceBase = notesEl.value || "";
+    if (!userStopped && listening) {
+      try {
+        rec.start();
+        return;
+      } catch {
+        /* start can throw if the engine is already stopping */
+      }
+    }
+    listening = false;
+    setMicUI(false);
+  };
+  recognition = rec;
+  return rec;
+}
+
+function stopListening() {
+  userStopped = true;
+  listening = false;
+  setMicUI(false);
+  if (!recognition) return;
+  try { recognition.stop(); } catch { /* already stopped */ }
+}
+
+function startListening() {
+  const rec = ensureRecognition();
+  if (!rec) {
+    showVoiceUnavailable();
+    return;
+  }
+  if (listening) {
+    stopListening();
+    return;
+  }
+  userStopped = false;
+  voiceBase = notesEl.value || "";
+  try {
+    rec.start();
+    listening = true;
+    setMicUI(true);
+  } catch {
+    showVoiceUnavailable();
+  }
+}
+
+$("btn-mic-notes").addEventListener("click", () => {
+  if (listening) stopListening();
+  else startListening();
+});
+$("btn-mic").addEventListener("click", () => {
+  if (listening) {
+    stopListening();
+    return;
+  }
+  openSheet("note");
+  startListening();
+});
+
 function optionLabel(video) {
-  const when = String(video.uploaded_at || "")
-    .replace("T", " ")
-    .replace(/:\d{2}(?:[+-]\d{2}:\d{2}|Z)$/, "");
-  return `${video.name} · ${formatBytes(video.size)} · ${when}`;
+  const when = String(video.uploaded_at || "").replace("T", " ").replace(/:\d{2}(?:[+-]\d{2}:\d{2}|Z)$/, "");
+  const size = video.size < 1024 * 1024 ? `${(video.size / 1024).toFixed(1)} KB` : `${(video.size / (1024 * 1024)).toFixed(1)} MB`;
+  return `${video.name} · ${size} · ${when}`;
+}
+
+function renderMenu() {
+  const list = $("video-list");
+  if (!state.videos.length) {
+    list.innerHTML = '<p class="hint">No videos yet.</p>';
+    return;
+  }
+  list.innerHTML = state.videos.map((video) => {
+    const current = state.current && state.current.path === video.path ? " current" : "";
+    return `<button type="button" class="clip${current}" data-path="${escapeHtml(video.path)}">${escapeHtml(optionLabel(video))}</button>`;
+  }).join("");
 }
 
 function loadVideo(item) {
+  stopListening();
   state.current = item;
   state.drawing = [];
   state.region = null;
   state.draft = null;
+  state.instructions = [];
   state.duration = 0;
-  state.frames = 0;
+  state.frames = 1;
   state.fps = 30;
-  hideErrors();
+  thumbToken += 1;
+  $("empty-video").hidden = true;
   const src = new URL(item.url, window.location.href);
-  if (src.origin !== window.location.origin) videoEl.crossOrigin = "anonymous";
-  else videoEl.removeAttribute("crossorigin");
+  const cross = src.origin !== window.location.origin;
+  if (cross) {
+    videoEl.crossOrigin = "anonymous";
+    thumbVideo.crossOrigin = "anonymous";
+  } else {
+    videoEl.removeAttribute("crossorigin");
+    thumbVideo.removeAttribute("crossorigin");
+  }
   videoEl.src = src.href;
   videoEl.load();
+  const qs = `?video=${encodeURIComponent(item.name)}`;
+  if (window.location.search !== qs) history.replaceState(null, "", qs);
   fetch(`/api/meta?video=${encodeURIComponent(item.name)}`)
     .then((res) => res.json())
     .then((meta) => {
       if (!state.current || state.current.path !== item.path) return;
       state.fps = meta && meta.fps ? meta.fps : 30;
-      state.duration = (meta && meta.duration) || state.duration || 0;
-      state.frames = meta && meta.nb_frames
-        ? meta.nb_frames
-        : (state.duration ? Math.round(state.duration * state.fps) : 0);
-      state.current = Object.assign({}, item, {
-        width: meta && meta.width,
-        height: meta && meta.height,
-        fps: state.fps,
-      });
-      if (videoEl.videoWidth && !state.current.width) state.current.width = videoEl.videoWidth;
-      if (videoEl.videoHeight && !state.current.height) state.current.height = videoEl.videoHeight;
-      setMeta();
-      scrubber.max = String(state.duration || videoEl.duration || 0);
-      scrubber.step = String(1 / state.fps);
-      updateTimecode();
-      resizeStage();
+      if (meta && meta.duration) state.duration = meta.duration;
+      state.frames = meta && meta.nb_frames ? meta.nb_frames : Math.max(1, Math.round((state.duration || 0) * state.fps));
+      updateReadout();
+      buildFilmstrip();
     })
-    .catch(() => {
-      state.fps = 30;
-      setMeta();
-    });
-  const qs = `?video=${encodeURIComponent(item.name)}`;
-  if (window.location.search !== qs) history.replaceState(null, "", qs);
-  if (selectEl.value !== item.path) selectEl.value = item.path;
+    .catch(() => { state.fps = 30; updateReadout(); });
   loadInstructions();
   setRegionStatus();
   redraw();
-}
-
-function renderVideoSelect(preferred) {
-  selectEl.innerHTML = "";
-  if (!state.videos.length) {
-    metaEl.textContent = "No videos yet. Upload an mp4, mov, m4v, or webm.";
-    videoEl.removeAttribute("src");
-    state.current = null;
-    return;
-  }
-  state.videos.forEach((video) => {
-    const opt = document.createElement("option");
-    opt.value = video.path;
-    opt.textContent = optionLabel(video);
-    selectEl.appendChild(opt);
-  });
-  const wanted = preferred || queryVideo();
-  const match = wanted
-    ? state.videos.find((video) => video.path === wanted || video.name === wanted || video.path.endsWith(wanted))
-    : null;
-  loadVideo(match || state.videos[0]);
+  renderMenu();
+  clipMenu.hidden = true;
 }
 
 async function loadVideoList(preferred) {
@@ -828,89 +1070,52 @@ async function loadVideoList(preferred) {
     const res = await fetch("/api/videos");
     const data = await readResponse(res);
     if (!res.ok) {
-      metaEl.textContent = (data && data.error) || "Could not load the video list.";
+      $("empty-video").hidden = false;
+      $("empty-video").textContent = (data && data.error) || "Could not load the video list.";
       return;
     }
     state.videos = (data && data.videos) || [];
-    renderVideoSelect(preferred);
-  } catch {
-    metaEl.textContent = "Could not load the video list.";
-  }
-}
-
-selectEl.addEventListener("change", () => {
-  const item = state.videos.find((video) => video.path === selectEl.value);
-  if (item) loadVideo(item);
-});
-
-function updateLock() {
-  const unlock = $("btn-unlock");
-  const lock = $("btn-lock");
-  unlock.hidden = !state.passcodeRequired || state.authorized;
-  lock.hidden = !state.passcodeRequired || !state.authorized;
-}
-
-function openPasscode() {
-  passcodeError.textContent = "";
-  passcodeDialog.hidden = false;
-  passcodeInput.focus();
-}
-
-function closePasscode() {
-  passcodeDialog.hidden = true;
-  passcodeError.textContent = "";
-}
-
-$("btn-unlock").addEventListener("click", openPasscode);
-$("btn-lock").addEventListener("click", () => {
-  localStorage.removeItem(PASSCODE_KEY);
-  state.authorized = false;
-  updateLock();
-});
-$("passcode-cancel").addEventListener("click", closePasscode);
-passcodeForm.addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const code = passcodeInput.value;
-  passcodeError.textContent = "";
-  try {
-    const res = await fetch("/api/auth", { headers: { "X-Editor-Passcode": code } });
-    const data = await readResponse(res);
-    if (!data || !data.authorized) {
-      passcodeError.textContent = "That passcode is not right.";
+    renderMenu();
+    if (!state.videos.length) {
+      $("empty-video").hidden = false;
+      state.current = null;
       return;
     }
-    localStorage.setItem(PASSCODE_KEY, code);
-    state.passcodeRequired = Boolean(data.required);
-    state.authorized = true;
-    passcodeInput.value = "";
-    closePasscode();
-    updateLock();
+    const wanted = preferred || new URLSearchParams(window.location.search).get("video") || "";
+    const match = wanted
+      ? state.videos.find((video) => video.path === wanted || video.name === wanted)
+      : state.videos[0];
+    loadVideo(match || state.videos[0]);
   } catch {
-    passcodeError.textContent = "Could not check the passcode.";
+    $("empty-video").hidden = false;
+    $("empty-video").textContent = "Could not load the video list.";
   }
-});
+}
 
+$("video-list").addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-path]");
+  if (!btn) return;
+  const item = state.videos.find((video) => video.path === btn.getAttribute("data-path"));
+  if (item) loadVideo(item);
+});
+$("menu-close").addEventListener("click", () => { clipMenu.hidden = true; });
+
+const uploadInput = $("upload");
 uploadInput.addEventListener("click", (ev) => {
   if (state.passcodeRequired && !state.authorized) {
     ev.preventDefault();
     openPasscode();
   }
 });
-
 uploadInput.addEventListener("change", async () => {
   const file = uploadInput.files && uploadInput.files[0];
   uploadInput.value = "";
   if (!file) return;
   const filename = safeVideoFilename(file.name);
-  if (!filename) {
-    uploadStatus.textContent = "Upload an mp4, mov, m4v, or webm.";
-    return;
-  }
-  if (state.passcodeRequired && !state.authorized) {
-    openPasscode();
-    return;
-  }
-  uploadStatus.textContent = "Starting upload…";
+  const status = $("upload-status");
+  if (!filename) { status.textContent = "Upload an mp4, mov, m4v, or webm."; return; }
+  if (state.passcodeRequired && !state.authorized) { openPasscode(); return; }
+  status.textContent = "Starting upload…";
   uploadInput.disabled = true;
   try {
     await uploadVideoFile({
@@ -919,22 +1124,62 @@ uploadInput.addEventListener("change", async () => {
       contentType: contentTypeForName(filename),
       handleUploadUrl: new URL("/api/upload", window.location.href).href,
       headers: authHeaders(),
-      onProgress(progress) {
-        uploadStatus.textContent = `Uploading ${filename}… ${Math.round(progress.percentage)}%`;
-      },
+      onProgress(progress) { status.textContent = `Uploading ${filename}… ${Math.round(progress.percentage)}%`; },
     });
-    uploadStatus.textContent = `Uploaded ${filename}.`;
+    status.textContent = `Uploaded ${filename}.`;
     await loadVideoList(filename);
   } catch (error) {
     if (needsPasscode(error && error.body, error && error.status)) {
-      uploadStatus.textContent = "Enter the editor passcode, then upload again.";
+      status.textContent = "Enter the editor passcode, then upload again.";
       return;
     }
-    uploadStatus.textContent = (error && error.message) || "Upload failed.";
+    status.textContent = (error && error.message) || "Upload failed.";
   } finally {
     uploadInput.disabled = false;
   }
 });
+
+function updateLock() {
+  $("btn-unlock").hidden = !state.passcodeRequired || state.authorized;
+  $("btn-lock").hidden = !state.passcodeRequired || !state.authorized;
+}
+function openPasscode() {
+  $("passcode-error").textContent = "";
+  $("passcode-dialog").hidden = false;
+  $("passcode-input").focus();
+}
+$("btn-unlock").addEventListener("click", openPasscode);
+$("btn-lock").addEventListener("click", () => {
+  localStorage.removeItem(PASSCODE_KEY);
+  state.authorized = false;
+  updateLock();
+});
+$("passcode-cancel").addEventListener("click", () => { $("passcode-dialog").hidden = true; });
+$("passcode-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const code = $("passcode-input").value;
+  try {
+    const res = await fetch("/api/auth", { headers: { "X-Editor-Passcode": code } });
+    const data = await readResponse(res);
+    if (!data || !data.authorized) {
+      $("passcode-error").textContent = "That passcode is not right.";
+      return;
+    }
+    localStorage.setItem(PASSCODE_KEY, code);
+    state.passcodeRequired = Boolean(data.required);
+    state.authorized = true;
+    $("passcode-input").value = "";
+    $("passcode-dialog").hidden = true;
+    updateLock();
+  } catch {
+    $("passcode-error").textContent = "Could not check the passcode.";
+  }
+});
+
+const preset = $("p-preset");
+preset.innerHTML = '<option value="">Select a preset…</option>' + COLOR_GRADE_PRESETS.map((name) => `<option value="${name}">${COLOR_GRADE_LABELS[name]}</option>`).join("");
+renderTrim();
+setRegionStatus();
 
 async function boot() {
   try {
@@ -953,5 +1198,4 @@ async function boot() {
   await loadVideoList();
   resizeStage();
 }
-
 boot();

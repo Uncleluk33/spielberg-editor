@@ -13,7 +13,13 @@ The passcode is the X-Editor-Passcode header. It is not printed.
 
 Each pulled instruction is written as it was stored, including the optional
 `notes` string (free-form notes for Spielberg). A notes-only entry has
-action `note`.
+action `note`. A trim entry has action `trim` and in/out frames in params.
+A note entered by voice may include `"source": "voice"`. That field is stored
+and written through with the rest of the instruction.
+
+If Luke marked the clip ready, this prints that status and `sent_at`, and
+writes `ready/<filename>.json` next to the instructions. Ready is only a
+marker. It does not send a message or change the video.
 
 Videos go straight to Vercel Blob with the same client-upload handshake the
 browser uses. Files larger than one part (8 MB, or FRAME_REVIEW_PART_SIZE when
@@ -190,6 +196,25 @@ def pull(base: str, out: str, code: str) -> None:
         )
         if notes_here:
             print(f"  {name}: {notes_here} instruction(s) with notes")
+        ready_status, ready_payload = request_json(
+            "GET",
+            join_url(base, "/api/ready?video=" + urllib.parse.quote(name)),
+            headers=auth_headers(code),
+            timeout=60,
+        )
+        ready = ready_payload.get("ready") if ready_status == 200 and isinstance(ready_payload, dict) else None
+        if isinstance(ready, dict) and ready.get("sent_at"):
+            print(
+                f"  {name}: ready for Spielberg at {ready.get('sent_at')} "
+                f"({ready.get('instruction_count')} instructions)"
+            )
+            ready_dest = safe_join(out, "ready/" + name + ".json")
+            os.makedirs(os.path.dirname(ready_dest), exist_ok=True)
+            with open(ready_dest, "w", encoding="utf-8") as handle:
+                json.dump(ready, handle, indent=2, ensure_ascii=False)
+                handle.write("\n")
+        else:
+            print(f"  {name}: not marked ready")
         for entry in instructions:
             if not isinstance(entry, dict):
                 continue

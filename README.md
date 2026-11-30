@@ -1,6 +1,6 @@
-# Frame Review
+# Spielberg Editor
 
-A mobile-friendly page where Luke steps through a video frame by frame, draws on a frame, and saves a structured editing instruction for Spielberg. Each instruction can include optional free-form notes for Spielberg. Caption text is still a required field on the caption action.
+A mobile-first page where Luke steps through a video frame by frame, draws on a frame, and saves a structured editing instruction for Spielberg. The screen is a dark preview, a frame strip, and a bottom tool bar. Each instruction can include optional free-form notes. Caption text is still a required field on the caption action.
 
 The page is plain HTML, CSS, and JavaScript. Vercel serves it as static files. Small Node.js functions list videos and read, save, and delete instructions. Video bytes never pass through a function: the browser and `scripts/pull_instructions.py` upload them straight to Vercel Blob.
 
@@ -14,6 +14,7 @@ Connect a **public** Vercel Blob store. Playback seeks by loading the blob URL i
 | `instructions/<filename>.json` | JSON array of instructions for that video |
 | `thumbs/<filename>_<id>.png` | PNG preview stored with each instruction |
 | `meta/<filename>.json` | Cached frame-rate probe. Not part of the instruction schema |
+| `ready/<filename>.json` | Marker written by Send to Spielberg: `sent_at` and `instruction_count`. It does not message anyone or change the video |
 
 Uploading the same filename again replaces the video and leaves existing instructions in place. `video` in each instruction is the filename. `video_path` is the blob pathname, `videos/<filename>`.
 
@@ -37,7 +38,7 @@ Create the project from this repo. Do not change these unless a setting below sa
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `BLOB_READ_WRITE_TOKEN` | Yes, on Vercel | Set by connecting the Blob store. Do not type a token in by hand and do not commit one. |
-| `EDITOR_PASSCODE` | No | When set to a non-empty value, uploads, saves, and deletes must send it in the `X-Editor-Passcode` header. When unset or empty, those actions are open. Reads stay open either way. Mark it Sensitive. Never commit it. |
+| `EDITOR_PASSCODE` | No | When set to a non-empty value, uploads, saves, deletes, and Send to Spielberg must send it in the `X-Editor-Passcode` header. When unset or empty, those actions are open. Reads stay open either way. Mark it Sensitive. Never commit it. |
 
 Add `EDITOR_PASSCODE` for Production (and Preview, if preview deployments should be locked too). The browser stores the value in `localStorage` after it is entered once.
 
@@ -57,11 +58,19 @@ Open `http://127.0.0.1:8787/`. This local server is only for development. The de
 
 ## How to use the page
 
-Pick a video or upload one. The player shows the frame number and timestamp at all times. Play, pause, the next and previous frame buttons, and the scrubber all move through the video. Frame steps use the frame rate read from the MP4 or MOV sample table (`stts` / `mdhd`). WebM and files that cannot be parsed use 30 fps. Seeking uses the video file itself, not a function proxy.
+The back button opens the clip menu, where you upload a video or pick one already stored. The preview prefers a tall frame. Play and pause sit with a clock like `00:04.21 / 00:09.28` and the frame number. Frame steps use the frame rate read from the MP4 or MOV sample table (`stts` / `mdhd`). WebM and files that cannot be parsed use 30 fps.
 
-Draw with Point, Freehand, Arrow, Box, or Circle. Coordinates are normalized 0–1 against the video width and height. On a phone, drawing uses pointer events and the page does not scroll while the pointer is on the frame. Choose one action and fill every field it asks for. A target region is required for those actions: the latest shape, or a tapped point. Notes for Spielberg are optional on every action. If the notes box is filled, you can also save a notes-only instruction without picking an action or drawing a region; it is stored at the current frame with action `note`. Save is rejected, on the page and again on the server, until every required field is present. The error lists the missing keys. Nothing is filled in with a default.
+Under the preview, a filmstrip of frames stays under a fixed center playhead. Swipe or drag it to scrub. Prev and Next step one frame. The thumbnails are drawn in the browser from the video, sampled so a phone does not seek every frame of a long clip. Scrubbing itself is still frame by frame. Caption, Notes, and Edits tracks show saved instructions as pills. Tap a pill to seek there and delete it.
 
-The list shows each saved instruction with its thumbnail and any notes. Tap a row to seek to that frame. Delete removes that instruction and its thumbnail.
+Draw is an overlay on the preview: Point, Freehand, Arrow, Box, or Circle, plus color, undo, and clear. Coordinates are normalized 0–1. While a finger is drawing, the page does not scroll.
+
+The bottom bar opens a sheet for Trim, Cut, Caption, Notes, or Zoom. More holds Color grade and Speed change. Each sheet has Save. Notes for Spielberg are optional on every action. The Notes sheet, or notes with no other action, saves a notes-only instruction at the current frame with action `note` and no required region. The mic on that sheet, and the Mic button on the bar, listen with the browser speech API (`en-US`, interim text in the box, tap again to stop). Saving that text is the same as typing it. If the words came from the mic, the instruction includes `"source": "voice"`. If this browser has no speech recognition, or the microphone permission is denied, the sheet says to use the keyboard's microphone instead.
+
+Trim asks for an in frame and an out frame. Set in and Set out copy the playhead. Nothing is cut on the file.
+
+Send to Spielberg does not message anyone and does not edit the video. It writes `ready/<filename>.json` with `sent_at` and the current instruction count, then shows “Marked ready for Spielberg”.
+
+Save is rejected, on the page and again on the server, until every required field is present. The error lists the missing keys. Nothing is filled in with a default.
 
 Keyboard, when a hardware keyboard is attached: Space plays and pauses, Left or `,` steps back, Right or `.` steps forward, Z undoes the last stroke. Those shortcuts do not fire while you are typing in a text field.
 
@@ -75,7 +84,7 @@ python3 scripts/pull_instructions.py pull \
   --out ./instructions
 ```
 
-That writes one JSON file per video, named `<filename>.json`, including each instruction's optional `notes` string, and downloads each `thumbnail_path` under the same folder (`thumbs/...`). `--out` defaults to `./instructions`. `--passcode` is accepted but not required: reads are open.
+That writes one JSON file per video, named `<filename>.json`, including each instruction's optional `notes` string and optional `source` (`voice` when the note was dictated). It also downloads each `thumbnail_path` under `thumbs/...`. If the clip was marked ready, it prints `sent_at` and writes `ready/<filename>.json`. `--out` defaults to `./instructions`. `--passcode` is accepted but not required: reads are open.
 
 To upload a local video (this does need the passcode when the deployment sets one):
 
@@ -101,11 +110,12 @@ Each element of `instructions/<filename>.json`:
   "video_path": "videos/seiko_world_time_tiktok.mp4",
   "frame": 372,
   "timestamp_sec": 6.206,
-  "action": "cut | zoom | caption | color_grade | speed_change | note",
+  "action": "cut | zoom | caption | color_grade | speed_change | trim | note",
   "params": {},
   "region": { "type": "box", "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4 },
   "drawing": [],
   "notes": "Optional free-form notes for Spielberg",
+  "source": "voice",
   "thumbnail_path": "thumbs/<filename>_<id>.png",
   "created_at": "2026-11-30T00:00:00-05:00"
 }
@@ -123,14 +133,15 @@ Shapes may include `color` and `stroke_width`. Stroke width is a fraction of the
 
 ### Action params
 
-The start of every action is `frame` and `timestamp_sec`. `notes` is an optional string, trimmed and capped at 2000 characters. It is stored when non-empty and omitted when empty. Every action except `note` also requires `region` and a `drawing` array (the array may be empty only if `region` is still valid on its own; the page always records the shapes it drew). A `note` action is notes-only: `notes` is required, `region` may be omitted, and `drawing` may be an empty array.
+The start of every action is `frame` and `timestamp_sec`. `notes` is an optional string, trimmed and capped at 2000 characters. It is stored when non-empty and omitted when empty. `source` is optional and, when present, must be `voice`. It is kept only when `notes` is non-empty. Every action except `note` and `trim` also requires `region` and a `drawing` array (the array may be empty only if `region` is still valid on its own; the page always records the shapes it drew). A `note` action is notes-only: `notes` is required, `region` may be omitted, and `drawing` may be an empty array. A `trim` action is the in and out of the clip: `region` may be omitted.
 
 - `cut` — required `end_frame` (whole number, after the start frame) and `end_timestamp_sec` (after the start time). Remove this range.
 - `zoom` — required `factor` (number greater than 0) and `duration_sec` (number greater than 0). Zoom in on `region` for that long, starting at this frame.
 - `caption` — required `text` (non-empty) and `duration_sec` (number greater than 0). Place the caption at `region`.
 - `color_grade` — required `preset`, one of: `exposure_up`, `exposure_down`, `contrast_up`, `contrast_down`, `saturation_up`, `saturation_down`, `warmer`, `cooler`, `shadows_lift`, `shadows_crush`, `highlights_recover`, `highlights_roll_off`, `fade`, `sharpen`, `soften`, `teal_orange`, `black_and_white`, `dial_pop`. Apply it, targeting `region` when the region is not the full frame.
 - `speed_change` — required `factor` (number greater than 0), `end_frame`, and `end_timestamp_sec`. Change speed from this frame through the end frame.
-- `note` — required `notes` (non-empty after trim). No action params and no required region. A free-form note at this frame.
+- `note` — required `notes` (non-empty after trim). No action params and no required region. A free-form note at this frame. `source` is `voice` when the text came from the mic.
+- `trim` — required `in_frame`, `out_frame` (whole number after the in frame), `in_timestamp_sec`, and `out_timestamp_sec` (after the in time). Keep the clip between those frames. The file itself is not changed.
 
 ## Layout
 
@@ -144,6 +155,7 @@ api/auth.js             whether a passcode is required
 api/videos.js           list videos
 api/meta.js             frame rate, size, duration
 api/instructions.js     get, save, delete
+api/ready.js            mark a clip ready for Spielberg
 api/upload.js           Blob client-upload token
 api/local-put.js        dev-only direct upload
 api/file.js             thumbnails, and local video bytes with Range

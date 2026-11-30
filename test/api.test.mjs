@@ -114,6 +114,62 @@ test("local server stores videos, validates instructions, and serves byte ranges
   const stillEmpty = await jsonRequest(`${server.url}/api/instructions?video=sample.mp4`);
   assert.deepEqual(stillEmpty.data.instructions, []);
 
+  const badTrim = await jsonRequest(`${server.url}/api/instructions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload({
+      action: "trim",
+      params: { in_frame: 1, in_timestamp_sec: 0.042 },
+      region: null,
+      drawing: [],
+    })),
+  });
+  assert.equal(badTrim.status, 400);
+  assert.ok(badTrim.data.missing.includes("params.out_frame"));
+  assert.equal(badTrim.data.missing.includes("region"), false);
+
+  const trim = await jsonRequest(`${server.url}/api/instructions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload({
+      action: "trim",
+      frame: 1,
+      timestamp_sec: 0.042,
+      params: { in_frame: 1, in_timestamp_sec: 0.042, out_frame: 12, out_timestamp_sec: 0.5 },
+      region: null,
+      drawing: [],
+      notes: "Trim the open",
+    })),
+  });
+  assert.equal(trim.status, 201);
+  assert.equal(trim.data.instruction.action, "trim");
+  assert.equal(trim.data.instruction.params.out_frame, 12);
+  assert.equal(trim.data.instruction.region, undefined);
+  await jsonRequest(
+    `${server.url}/api/instructions?video=sample.mp4&id=${trim.data.instruction.id}`,
+    { method: "DELETE" },
+  );
+
+  const voiceNote = await jsonRequest(`${server.url}/api/instructions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload({
+      action: "note",
+      params: {},
+      region: null,
+      drawing: [],
+      notes: "Spoken line",
+      source: "voice",
+    })),
+  });
+  assert.equal(voiceNote.status, 201);
+  assert.equal(voiceNote.data.instruction.action, "note");
+  assert.equal(voiceNote.data.instruction.source, "voice");
+  await jsonRequest(
+    `${server.url}/api/instructions?video=sample.mp4&id=${voiceNote.data.instruction.id}`,
+    { method: "DELETE" },
+  );
+
   const noteOnly = await jsonRequest(`${server.url}/api/instructions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -170,6 +226,19 @@ test("local server stores videos, validates instructions, and serves byte ranges
     body: JSON.stringify(payload({ params: { text: "Again", duration_sec: 2 }, notes: "Make the dial pop." })),
   });
 
+  const notReady = await jsonRequest(`${server.url}/api/ready?video=sample.mp4`);
+  assert.equal(notReady.status, 200);
+  assert.equal(notReady.data.ready, null);
+  const marked = await jsonRequest(`${server.url}/api/ready?video=sample.mp4`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(marked.status, 200);
+  assert.equal(marked.data.ready.video, "sample.mp4");
+  assert.equal(marked.data.ready.instruction_count, 1);
+  assert.match(marked.data.ready.sent_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+
   const out = path.join(dir, "pulled");
   await exec("python3", [
     path.join(root, "scripts/pull_instructions.py"),
@@ -181,6 +250,9 @@ test("local server stores videos, validates instructions, and serves byte ranges
   assert.equal(pulled.length, 1);
   assert.equal(pulled[0].params.text, "Again");
   assert.equal(pulled[0].notes, "Make the dial pop.");
+  const readyFile = JSON.parse(await readFile(path.join(out, "ready", "sample.mp4.json"), "utf8"));
+  assert.equal(readyFile.sent_at, marked.data.ready.sent_at);
+  assert.equal(readyFile.instruction_count, 1);
   const thumbFile = path.join(out, pulled[0].thumbnail_path);
   const thumbBytes = await readFile(thumbFile);
   assert.equal(thumbBytes.subarray(0, 4).toString("latin1"), "\x89PNG");

@@ -9,6 +9,7 @@ import * as uploadApi from "../api/upload.js";
 import * as metaApi from "../api/meta.js";
 import * as fileApi from "../api/file.js";
 import * as localPutApi from "../api/local-put.js";
+import * as readyApi from "../api/ready.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -20,6 +21,7 @@ const routes = {
   "/api/meta": metaApi,
   "/api/file": fileApi,
   "/api/local-put": localPutApi,
+  "/api/ready": readyApi,
 };
 
 const staticTypes = {

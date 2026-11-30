@@ -167,3 +167,65 @@ test("a notes-only instruction does not need an action or region", () => {
   assert.ok(stillNeedsAction.missing.includes("region"));
   assert.equal(stillNeedsAction.cleaned.notes, "Please cut this");
 });
+
+test("trim needs an in and out and does not require a region", () => {
+  const missingTrim = validateInstruction({
+    video: "clip.mp4",
+    frame: 4,
+    timestamp_sec: 0.167,
+    action: "trim",
+    params: { in_frame: 4 },
+    region: null,
+    drawing: [],
+  });
+  assert.ok(missingTrim.missing.includes("params.out_frame"));
+  assert.ok(missingTrim.missing.includes("params.in_timestamp_sec"));
+  assert.ok(missingTrim.missing.includes("params.out_timestamp_sec"));
+  assert.equal(missingTrim.missing.includes("region"), false);
+  assert.equal(missingTrim.cleaned.params.in_frame, 4);
+  assert.equal(Object.prototype.hasOwnProperty.call(missingTrim.cleaned.params, "out_frame"), false);
+
+  const backwards = validateInstruction({
+    video: "clip.mp4",
+    frame: 8,
+    timestamp_sec: 0.3,
+    action: "trim",
+    params: { in_frame: 8, in_timestamp_sec: 0.3, out_frame: 8, out_timestamp_sec: 0.3 },
+    drawing: [],
+  });
+  assert.ok(backwards.missing.includes("params.out_frame"));
+  assert.ok(backwards.missing.includes("params.out_timestamp_sec"));
+
+  const ok = validateInstruction({
+    video: "clip.mp4",
+    frame: 2,
+    timestamp_sec: 0.083,
+    action: "trim",
+    params: { in_frame: 2, in_timestamp_sec: 0.083, out_frame: 10, out_timestamp_sec: 0.417 },
+    notes: "  keep the middle  ",
+    drawing: [],
+  });
+  assert.deepEqual(ok.missing, []);
+  assert.equal(ok.cleaned.action, "trim");
+  assert.equal(ok.cleaned.params.out_frame, 10);
+  assert.equal(ok.cleaned.notes, "keep the middle");
+  assert.equal(Object.prototype.hasOwnProperty.call(ok.cleaned, "region"), false);
+  assert.deepEqual(ok.cleaned.drawing, []);
+});
+
+test("source voice is optional and only accepted with notes", () => {
+  const typed = validateInstruction(base());
+  assert.equal(Object.prototype.hasOwnProperty.call(typed.cleaned, "source"), false);
+
+  const voice = validateInstruction(base({ notes: " Hold this ", source: "voice" }));
+  assert.deepEqual(voice.missing, []);
+  assert.equal(voice.cleaned.source, "voice");
+  assert.equal(voice.cleaned.notes, "Hold this");
+
+  const voiceWithoutNotes = validateInstruction(base({ source: "voice" }));
+  assert.equal(voiceWithoutNotes.missing.includes("source"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(voiceWithoutNotes.cleaned, "source"), false);
+
+  const bad = validateInstruction(base({ notes: "hello", source: "typed" }));
+  assert.ok(bad.missing.includes("source"));
+});
