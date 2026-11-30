@@ -98,6 +98,7 @@ export async function POST(request) {
       created_at: nowIso(),
     };
     if (cleaned.video_path) entry.video_path = cleaned.video_path;
+    if (cleaned.notes) entry.notes = cleaned.notes;
     const pathname = instructionsPath(cleaned.video);
     let saved = false;
     let lastError = null;

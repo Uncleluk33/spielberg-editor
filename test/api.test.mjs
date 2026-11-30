@@ -114,6 +114,29 @@ test("local server stores videos, validates instructions, and serves byte ranges
   const stillEmpty = await jsonRequest(`${server.url}/api/instructions?video=sample.mp4`);
   assert.deepEqual(stillEmpty.data.instructions, []);
 
+  const noteOnly = await jsonRequest(`${server.url}/api/instructions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload({
+      action: "",
+      params: {},
+      region: null,
+      drawing: [],
+      notes: "  Hold the close-up  ",
+    })),
+  });
+  assert.equal(noteOnly.status, 201);
+  assert.equal(noteOnly.data.instruction.action, "note");
+  assert.equal(noteOnly.data.instruction.notes, "Hold the close-up");
+  const listedNotes = await jsonRequest(`${server.url}/api/instructions?video=sample.mp4`);
+  assert.equal(listedNotes.data.instructions.length, 1);
+  assert.equal(listedNotes.data.instructions[0].notes, "Hold the close-up");
+  const deletedNote = await jsonRequest(
+    `${server.url}/api/instructions?video=sample.mp4&id=${noteOnly.data.instruction.id}`,
+    { method: "DELETE" },
+  );
+  assert.equal(deletedNote.status, 200);
+
   const saved = await jsonRequest(`${server.url}/api/instructions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -144,7 +167,7 @@ test("local server stores videos, validates instructions, and serves byte ranges
   await jsonRequest(`${server.url}/api/instructions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload({ params: { text: "Again", duration_sec: 2 } })),
+    body: JSON.stringify(payload({ params: { text: "Again", duration_sec: 2 }, notes: "Make the dial pop." })),
   });
 
   const out = path.join(dir, "pulled");
@@ -157,6 +180,7 @@ test("local server stores videos, validates instructions, and serves byte ranges
   const pulled = JSON.parse(await readFile(path.join(out, "sample.mp4.json"), "utf8"));
   assert.equal(pulled.length, 1);
   assert.equal(pulled[0].params.text, "Again");
+  assert.equal(pulled[0].notes, "Make the dial pop.");
   const thumbFile = path.join(out, pulled[0].thumbnail_path);
   const thumbBytes = await readFile(thumbFile);
   assert.equal(thumbBytes.subarray(0, 4).toString("latin1"), "\x89PNG");

@@ -101,3 +101,69 @@ test("thumbnail checks reject non-png payloads", () => {
   assert.equal(validateThumbnail(""), false);
   assert.equal(decodeThumbnail("data:image/png;base64,AAAA"), null);
 });
+
+test("notes are optional, trimmed, and capped at 2000 characters", () => {
+  const none = validateInstruction(base());
+  assert.deepEqual(none.missing, []);
+  assert.equal(Object.prototype.hasOwnProperty.call(none.cleaned, "notes"), false);
+
+  const blank = validateInstruction(base({ notes: "   " }));
+  assert.deepEqual(blank.missing, []);
+  assert.equal(Object.prototype.hasOwnProperty.call(blank.cleaned, "notes"), false);
+
+  const trimmed = validateInstruction(base({ notes: "  Hold this beat  " }));
+  assert.deepEqual(trimmed.missing, []);
+  assert.equal(trimmed.cleaned.notes, "Hold this beat");
+
+  const long = "x".repeat(2500);
+  const capped = validateInstruction(base({ notes: `  ${long}  ` }));
+  assert.deepEqual(capped.missing, []);
+  assert.equal(capped.cleaned.notes.length, 2000);
+  assert.equal(capped.cleaned.notes, "x".repeat(2000));
+});
+
+test("a notes-only instruction does not need an action or region", () => {
+  const { missing, cleaned } = validateInstruction({
+    video: "clip.mp4",
+    frame: 10,
+    timestamp_sec: 0.417,
+    notes: "  Just tell Spielberg this  ",
+  });
+  assert.deepEqual(missing, []);
+  assert.equal(cleaned.action, "note");
+  assert.equal(cleaned.notes, "Just tell Spielberg this");
+  assert.deepEqual(cleaned.params, {});
+  assert.deepEqual(cleaned.drawing, []);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleaned, "region"), false);
+
+  const explicit = validateInstruction(base({
+    action: "note",
+    params: {},
+    region: null,
+    drawing: [],
+    notes: "Typed note",
+  }));
+  assert.deepEqual(explicit.missing, []);
+  assert.equal(explicit.cleaned.action, "note");
+  assert.equal(explicit.cleaned.notes, "Typed note");
+
+  const emptyNote = validateInstruction(base({
+    action: "note",
+    params: {},
+    region: null,
+    drawing: [],
+    notes: "  ",
+  }));
+  assert.ok(emptyNote.missing.includes("notes"));
+
+  const stillNeedsAction = validateInstruction(base({
+    action: "cut",
+    params: {},
+    region: null,
+    notes: "Please cut this",
+  }));
+  assert.ok(stillNeedsAction.missing.includes("params.end_frame"));
+  assert.ok(stillNeedsAction.missing.includes("params.end_timestamp_sec"));
+  assert.ok(stillNeedsAction.missing.includes("region"));
+  assert.equal(stillNeedsAction.cleaned.notes, "Please cut this");
+});

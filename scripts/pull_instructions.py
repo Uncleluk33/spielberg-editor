@@ -11,6 +11,10 @@ Uploads, and only uploads, send the optional editor passcode. Pass --passcode
 or set EDITOR_PASSCODE. Reads stay open even when a passcode is configured.
 The passcode is the X-Editor-Passcode header. It is not printed.
 
+Each pulled instruction is written as it was stored, including the optional
+`notes` string (free-form notes for Spielberg). A notes-only entry has
+action `note`.
+
 Videos go straight to Vercel Blob with the same client-upload handshake the
 browser uses. Files larger than one part (8 MB, or FRAME_REVIEW_PART_SIZE when
 that test hook is set) are uploaded in parts. Leave FRAME_REVIEW_PART_SIZE unset:
@@ -179,6 +183,13 @@ def pull(base: str, out: str, code: str) -> None:
             json.dump(instructions, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
         count += 1
+        notes_here = sum(
+            1
+            for entry in instructions
+            if isinstance(entry, dict) and isinstance(entry.get("notes"), str) and entry.get("notes").strip()
+        )
+        if notes_here:
+            print(f"  {name}: {notes_here} instruction(s) with notes")
         for entry in instructions:
             if not isinstance(entry, dict):
                 continue

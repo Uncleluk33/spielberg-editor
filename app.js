@@ -19,6 +19,7 @@ const timecodeEl = document.getElementById("timecode");
 const metaEl = document.getElementById("meta");
 const paramsEl = document.getElementById("params");
 const actionEl = document.getElementById("action");
+const notesEl = document.getElementById("notes");
 const errorsEl = document.getElementById("errors");
 const listEl = document.getElementById("instruction-list");
 const regionStatus = document.getElementById("region-status");
@@ -569,15 +570,18 @@ function buildPayload() {
   }
   const frame = state.current ? currentFrame() : undefined;
   const timestamp = state.current ? Math.round((currentFrame() / state.fps) * 1000) / 1000 : undefined;
+  const notes = notesEl && typeof notesEl.value === "string" ? notesEl.value : "";
+  const resolvedAction = action || (notes.trim() ? "note" : action);
   return {
     video: state.current ? state.current.name : "",
     video_path: state.current ? state.current.path : "",
     frame,
     timestamp_sec: timestamp,
-    action,
+    action: resolvedAction,
     params,
     region: regionPayload(state.region),
     drawing: state.drawing.map(regionPayload).filter(Boolean),
+    notes,
     thumbnail_data_url: captureThumbnail(),
   };
 }
@@ -643,6 +647,7 @@ $("btn-save").addEventListener("click", async () => {
     setRegionStatus();
     actionEl.value = "";
     paramFields("");
+    if (notesEl) notesEl.value = "";
     loadInstructions();
   } catch {
     showErrors(["network error"]);
@@ -669,6 +674,7 @@ function actionLabel(entry) {
   if (entry.action === "caption") return `Caption “${params.text || ""}” (${params.duration_sec}s)`;
   if (entry.action === "color_grade") return `Color grade: ${COLOR_GRADE_LABELS[params.preset] || params.preset}`;
   if (entry.action === "speed_change") return `Speed ×${params.factor} → frame ${params.end_frame}`;
+  if (entry.action === "note") return "Note";
   return entry.action;
 }
 
@@ -683,7 +689,9 @@ function renderList() {
     return `<div class="item" data-id="${escapeHtml(entry.id)}" data-frame="${entry.frame}">` +
       (thumb ? `<img alt="" src="${escapeHtml(thumb)}">` : '<div class="thumb-missing"></div>') +
       `<div class="info"><strong>${escapeHtml(actionLabel(entry))}</strong>` +
-      `<span>frame ${entry.frame} · ${formatTime(entry.timestamp_sec)} · region: ${escapeHtml(regionType)}</span></div>` +
+      `<span>frame ${entry.frame} · ${formatTime(entry.timestamp_sec)} · region: ${escapeHtml(regionType)}</span>` +
+      (entry.notes ? `<span class="notes">${escapeHtml(entry.notes)}</span>` : "") +
+      `</div>` +
       `<button type="button" class="danger" data-delete="${escapeHtml(entry.id)}">Delete</button></div>`;
   }).join("");
 }

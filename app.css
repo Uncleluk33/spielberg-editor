@@ -202,6 +202,21 @@ label.field {
 }
 label.field > span { font-size: 12px; }
 textarea { resize: vertical; min-height: 72px; }
+.notes-field { margin-top: 4px; }
+.notes-field textarea {
+  min-height: 88px;
+  max-height: 200px;
+  width: 100%;
+  line-height: 1.35;
+}
+.item .info .notes {
+  display: block;
+  color: var(--text);
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-top: 2px;
+}
 input[type="color"] {
   width: 100%;
   height: var(--tap);
@@ -306,6 +321,7 @@ kbd {
     font-size: 16px;
   }
   .tools button { flex: 1 1 calc(50% - 8px); }
+  .notes-field textarea { min-height: 88px; max-height: 160px; font-size: 16px; }
   .transport-btns button { flex: 1; }
   .header-row { flex-wrap: nowrap; }
   header h1 { font-size: 17px; }
