@@ -69,10 +69,6 @@ const SHEET_TITLES = {
   speed_change: "Speed change",
 };
 
-let recognition = null;
-let listening = false;
-let userStopped = false;
-let voiceBase = "";
 let toastTimer = 0;
 let thumbToken = 0;
 let drag = null;
@@ -742,7 +738,7 @@ async function readResponse(res) {
 }
 
 function openSheet(action) {
-  stopListening();
+  void stopVoice();
   state.sheetAction = action === "note" ? "" : action;
   document.querySelectorAll("[data-panel]").forEach((panel) => {
     panel.hidden = panel.getAttribute("data-panel") !== action;
@@ -786,7 +782,7 @@ $("btn-save").addEventListener("click", async () => {
   if (state.saving) return;
   hideErrors();
   if (state.passcodeRequired && !state.authorized) { openPasscode(); return; }
-  stopListening();
+  await stopVoice();
   const payload = buildPayload();
   const result = validateInstruction(payload);
   const missing = result.missing.slice();
@@ -885,123 +881,300 @@ $("btn-send").addEventListener("click", async () => {
       toast((data && data.error) || "Could not mark this clip ready.");
       return;
     }
-    toast("Marked ready for Spielberg");
+    if (data.notified) toast("Sent to Spielberg ✓");
+    else if (data.notify_error) toast("Marked ready, but Spielberg couldn't be notified");
+    else toast("Marked ready for Spielberg");
   } catch {
     toast("Could not mark this clip ready.");
   }
 });
 
+const RECORD_LIMIT_MS = 120000;
+const MIC_PERMISSION = "Microphone permission was denied. On iPhone, open Settings > Safari > Microphone, or tap aA > Website Settings.";
 const SpeechApi = window.SpeechRecognition || window.webkitSpeechRecognition;
 
-function setMicUI(on) {
+let voiceMode = "";
+let recorder = null;
+let recordChunks = [];
+let recordStream = null;
+let recordDiscard = false;
+let recordStopResolve = null;
+let recordLimitTimer = 0;
+let recordTickTimer = 0;
+let recordStartedAt = 0;
+let speechRec = null;
+
+function showVoiceMessage(text) {
+  voiceStatus.hidden = false;
+  voiceStatus.textContent = text;
+}
+
+function clearVoiceMessage() {
+  voiceStatus.hidden = true;
+  voiceStatus.textContent = "";
+}
+
+function setMicLive(on) {
   ["btn-mic", "btn-mic-notes"].forEach((id) => {
     const btn = $(id);
     if (!btn) return;
     btn.classList.toggle("live", on);
     btn.setAttribute("aria-pressed", on ? "true" : "false");
   });
-  if (on) {
-    voiceStatus.hidden = false;
-    voiceStatus.textContent = "Listening… tap the mic again to stop.";
-  } else if (voiceStatus.textContent.indexOf("Listening") === 0) {
-    voiceStatus.hidden = true;
-    voiceStatus.textContent = "";
+}
+
+function recordClock(ms) {
+  const seconds = Math.min(120, Math.max(0, Math.floor(ms / 1000)));
+  return `${Math.floor(seconds / 60)}:${pad(seconds % 60, 2)}`;
+}
+
+function canRecord() {
+  return typeof MediaRecorder !== "undefined"
+    && navigator.mediaDevices
+    && typeof navigator.mediaDevices.getUserMedia === "function";
+}
+
+function pickRecorderMime() {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") return "";
+  const types = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
+  return types.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+}
+
+function clearRecordTimers() {
+  clearTimeout(recordLimitTimer);
+  clearInterval(recordTickTimer);
+  recordLimitTimer = 0;
+  recordTickTimer = 0;
+}
+
+function releaseRecordStream() {
+  if (recordStream) recordStream.getTracks().forEach((track) => track.stop());
+  recordStream = null;
+}
+
+function appendTranscript(text) {
+  const spoken = String(text || "").replace(/\s+/g, " ").trim();
+  if (!spoken) return false;
+  const existing = (notesEl.value || "").trim();
+  notesEl.value = existing ? `${existing} ${spoken}` : spoken;
+  state.noteSource = "voice";
+  return true;
+}
+
+function stopVoice(options = {}) {
+  if (voiceMode === "record") return stopRecording(options);
+  if (voiceMode === "speech") {
+    stopSpeech();
+    return Promise.resolve();
+  }
+  return Promise.resolve();
+}
+
+function stopRecording({ discard = false } = {}) {
+  recordDiscard = discard;
+  clearRecordTimers();
+  if (!recorder || recorder.state === "inactive") {
+    releaseRecordStream();
+    recorder = null;
+    voiceMode = "";
+    setMicLive(false);
+    return Promise.resolve();
+  }
+  const pending = new Promise((resolve) => { recordStopResolve = resolve; });
+  try {
+    recorder.stop();
+  } catch {
+    releaseRecordStream();
+    recorder = null;
+    voiceMode = "";
+    setMicLive(false);
+    if (recordStopResolve) recordStopResolve();
+    recordStopResolve = null;
+    if (!discard) showVoiceMessage("No audio captured.");
+  }
+  return pending;
+}
+
+async function finishRecording(mime) {
+  const chunks = recordChunks;
+  const discard = recordDiscard;
+  recordChunks = [];
+  recordDiscard = false;
+  releaseRecordStream();
+  recorder = null;
+  voiceMode = "";
+  setMicLive(false);
+  const resolve = recordStopResolve;
+  recordStopResolve = null;
+  try {
+    if (discard) return;
+    const blob = new Blob(chunks, { type: mime || "audio/webm" });
+    if (!blob.size) {
+      showVoiceMessage("No audio captured.");
+      return;
+    }
+    showVoiceMessage("Transcribing…");
+    let res;
+    try {
+      res = await fetch("/api/transcribe", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": blob.type || mime || "application/octet-stream" }),
+        body: blob,
+      });
+    } catch {
+      showVoiceMessage("Transcription failed.");
+      return;
+    }
+    const data = await readResponse(res);
+    if (needsPasscode(data, res.status)) {
+      showVoiceMessage("Enter the editor passcode, then try the microphone again.");
+      return;
+    }
+    if (!res.ok || !data || !data.ok) {
+      showVoiceMessage((data && data.error) || "Transcription failed.");
+      return;
+    }
+    if (!appendTranscript(data.text)) showVoiceMessage("Transcription was empty.");
+    else clearVoiceMessage();
+  } finally {
+    if (resolve) resolve();
   }
 }
 
-function showVoiceUnavailable() {
-  voiceStatus.hidden = false;
-  voiceStatus.textContent = VOICE_UNAVAILABLE;
-  setMicUI(false);
-}
-
-function applyVoiceResult(event) {
-  let finalText = "";
-  let interim = "";
-  for (let i = 0; i < event.results.length; i++) {
-    const text = event.results[i][0] ? event.results[i][0].transcript : "";
-    if (event.results[i].isFinal) finalText += text;
-    else interim += text;
+async function startRecording() {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    const name = error && error.name;
+    if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+      showVoiceMessage(MIC_PERMISSION);
+    } else {
+      showVoiceMessage(VOICE_UNAVAILABLE);
+    }
+    return;
   }
-  const spoken = `${finalText}${interim}`.replace(/\s+/g, " ").trim();
-  const prefix = voiceBase.trim();
-  notesEl.value = [prefix, spoken].filter(Boolean).join(" ");
-  if (spoken) state.noteSource = "voice";
+  const mime = pickRecorderMime();
+  let rec;
+  try {
+    rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+  } catch {
+    stream.getTracks().forEach((track) => track.stop());
+    showVoiceMessage(VOICE_UNAVAILABLE);
+    return;
+  }
+  recordChunks = [];
+  recordDiscard = false;
+  recordStream = stream;
+  recorder = rec;
+  voiceMode = "record";
+  rec.ondataavailable = (event) => {
+    if (event.data && event.data.size) recordChunks.push(event.data);
+  };
+  rec.onerror = () => {
+    showVoiceMessage("Transcription failed.");
+  };
+  rec.onstop = () => { void finishRecording(rec.mimeType || mime || "audio/webm"); };
+  try {
+    rec.start();
+  } catch {
+    releaseRecordStream();
+    recorder = null;
+    voiceMode = "";
+    showVoiceMessage(VOICE_UNAVAILABLE);
+    return;
+  }
+  recordStartedAt = Date.now();
+  setMicLive(true);
+  showVoiceMessage(`Recording… tap to stop ${recordClock(0)}`);
+  recordTickTimer = setInterval(() => {
+    const elapsed = Date.now() - recordStartedAt;
+    if (voiceMode === "record") showVoiceMessage(`Recording… tap to stop ${recordClock(elapsed)}`);
+  }, 250);
+  recordLimitTimer = setTimeout(() => { void stopRecording(); }, RECORD_LIMIT_MS);
 }
 
-function ensureRecognition() {
-  if (!SpeechApi) return null;
-  if (recognition) return recognition;
+function speechErrorText(code) {
+  if (code === "not-allowed" || code === "service-not-allowed") return MIC_PERMISSION;
+  if (code === "no-speech" || code === "audio-capture") return "No audio captured.";
+  if (!code) return VOICE_UNAVAILABLE;
+  return `Voice input failed (${code}). ${VOICE_UNAVAILABLE}`;
+}
+
+function stopSpeech() {
+  voiceMode = "";
+  setMicLive(false);
+  if (!speechRec) return;
+  try { speechRec.abort(); } catch { /* already finished */ }
+  speechRec = null;
+}
+
+function startSpeechFallback() {
+  if (!SpeechApi) {
+    showVoiceMessage(VOICE_UNAVAILABLE);
+    return;
+  }
   const rec = new SpeechApi();
   rec.lang = "en-US";
   rec.interimResults = true;
-  rec.continuous = true;
-  rec.onresult = applyVoiceResult;
-  rec.onerror = (event) => {
-    const code = event && event.error;
-    if (code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture") {
-      userStopped = true;
-      listening = false;
-      showVoiceUnavailable();
+  rec.continuous = false;
+  const base = notesEl.value || "";
+  rec.onresult = (event) => {
+    let finalText = "";
+    let interim = "";
+    for (let i = 0; i < event.results.length; i++) {
+      const text = event.results[i][0] ? event.results[i][0].transcript : "";
+      if (event.results[i].isFinal) finalText += text;
+      else interim += text;
     }
+    const spoken = `${finalText}${interim}`.replace(/\s+/g, " ").trim();
+    const prefix = base.trim();
+    notesEl.value = [prefix, spoken].filter(Boolean).join(" ");
+    if (spoken) state.noteSource = "voice";
+  };
+  rec.onerror = (event) => {
+    showVoiceMessage(speechErrorText(event && event.error));
+    voiceMode = "";
+    setMicLive(false);
   };
   rec.onend = () => {
-    voiceBase = notesEl.value || "";
-    if (!userStopped && listening) {
-      try {
-        rec.start();
-        return;
-      } catch {
-        /* start can throw if the engine is already stopping */
-      }
+    if (voiceMode === "speech") {
+      voiceMode = "";
+      setMicLive(false);
     }
-    listening = false;
-    setMicUI(false);
   };
-  recognition = rec;
-  return rec;
-}
-
-function stopListening() {
-  userStopped = true;
-  listening = false;
-  setMicUI(false);
-  if (!recognition) return;
-  try { recognition.stop(); } catch { /* already stopped */ }
-}
-
-function startListening() {
-  const rec = ensureRecognition();
-  if (!rec) {
-    showVoiceUnavailable();
-    return;
-  }
-  if (listening) {
-    stopListening();
-    return;
-  }
-  userStopped = false;
-  voiceBase = notesEl.value || "";
+  speechRec = rec;
+  voiceMode = "speech";
   try {
     rec.start();
-    listening = true;
-    setMicUI(true);
-  } catch {
-    showVoiceUnavailable();
+    setMicLive(true);
+    showVoiceMessage("Listening… tap to stop.");
+  } catch (error) {
+    speechRec = null;
+    voiceMode = "";
+    showVoiceMessage(speechErrorText(error && error.name));
   }
+}
+
+function startVoice() {
+  if (canRecord()) {
+    void startRecording();
+    return;
+  }
+  startSpeechFallback();
 }
 
 $("btn-mic-notes").addEventListener("click", () => {
-  if (listening) stopListening();
-  else startListening();
+  if (voiceMode) void stopVoice();
+  else startVoice();
 });
 $("btn-mic").addEventListener("click", () => {
-  if (listening) {
-    stopListening();
+  if (voiceMode) {
+    void stopVoice();
     return;
   }
   openSheet("note");
-  startListening();
+  startVoice();
 });
 
 function optionLabel(video) {
@@ -1023,7 +1196,7 @@ function renderMenu() {
 }
 
 function loadVideo(item) {
-  stopListening();
+  void stopVoice({ discard: true });
   state.current = item;
   state.drawing = [];
   state.region = null;

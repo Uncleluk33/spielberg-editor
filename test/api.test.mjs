@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -238,6 +239,106 @@ test("local server stores videos, validates instructions, and serves byte ranges
   assert.equal(marked.data.ready.video, "sample.mp4");
   assert.equal(marked.data.ready.instruction_count, 1);
   assert.match(marked.data.ready.sent_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+  assert.equal(marked.data.notified, false);
+  assert.equal(marked.data.notify_error, undefined);
+
+  const notifyUrl = "https://notify.test/hook";
+  const notifySecret = "test-signing-secret";
+  process.env.SPIELBERG_NOTIFY_URL = notifyUrl;
+  process.env.SPIELBERG_NOTIFY_SIGNING_SECRET = notifySecret;
+  const realFetch = globalThis.fetch;
+  const notifyCalls = [];
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input && input.url;
+    if (url === notifyUrl) {
+      notifyCalls.push({ body: init.body, headers: init.headers });
+      return new Response("ok", { status: 200 });
+    }
+    return realFetch(input, init);
+  };
+  try {
+    const notified = await jsonRequest(`${server.url}/api/ready?video=sample.mp4`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(notified.status, 200);
+    assert.equal(notified.data.notified, true);
+    assert.equal(notifyCalls.length, 1);
+    const raw = notifyCalls[0].body;
+    const signature = notifyCalls[0].headers["X-Spielberg-Signature"];
+    const match = /^t=(\d+),v1=([0-9a-f]+)$/.exec(signature || "");
+    assert.ok(match, signature);
+    const expected = createHmac("sha256", notifySecret).update(`${match[1]}.${raw}`).digest("hex");
+    assert.equal(match[2], expected);
+    const sent = JSON.parse(raw);
+    assert.equal(sent.event, "clip_ready");
+    assert.equal(sent.video, "sample.mp4");
+    assert.equal(sent.video_path, "videos/sample.mp4");
+    assert.equal(sent.instruction_count, 1);
+    assert.equal(sent.instructions[0].notes, "Make the dial pop.");
+    assert.equal(sent.instructions[0].thumbnail_data_url, undefined);
+    notifyCalls.length = 0;
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input && input.url;
+      if (url === notifyUrl) return new Response("nope", { status: 502 });
+      return realFetch(input, init);
+    };
+    const failedNotify = await jsonRequest(`${server.url}/api/ready?video=sample.mp4`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(failedNotify.status, 200);
+    assert.equal(failedNotify.data.notified, false);
+    assert.equal(failedNotify.data.notify_error, "notify failed (502)");
+    assert.ok(failedNotify.data.ready.sent_at);
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.SPIELBERG_NOTIFY_URL;
+    delete process.env.SPIELBERG_NOTIFY_SIGNING_SECRET;
+  }
+
+  globalThis.__spielbergTranscribe = async (audio, mediaType) => {
+    assert.ok(audio.byteLength > 0);
+    assert.equal(mediaType, "audio/mp4");
+    return "hello from the mic";
+  };
+  try {
+    const emptyAudio = await jsonRequest(`${server.url}/api/transcribe`, {
+      method: "POST",
+      headers: { "content-type": "audio/mp4", "content-length": "0" },
+      body: new Uint8Array(),
+    });
+    assert.equal(emptyAudio.status, 400);
+    assert.equal(emptyAudio.data.error, "No audio captured.");
+    const transcribed = await jsonRequest(`${server.url}/api/transcribe`, {
+      method: "POST",
+      headers: { "content-type": "audio/mp4" },
+      body: Uint8Array.from([1, 2, 3, 4]),
+    });
+    assert.equal(transcribed.status, 200);
+    assert.equal(transcribed.data.ok, true);
+    assert.equal(transcribed.data.text, "hello from the mic");
+    globalThis.__spielbergTranscribe = async () => "";
+    const blank = await jsonRequest(`${server.url}/api/transcribe`, {
+      method: "POST",
+      headers: { "content-type": "audio/webm" },
+      body: Uint8Array.from([9]),
+    });
+    assert.equal(blank.status, 422);
+    assert.equal(blank.data.error, "Transcription was empty.");
+    globalThis.__spielbergTranscribe = async () => { throw new Error("gateway down"); };
+    const broke = await jsonRequest(`${server.url}/api/transcribe`, {
+      method: "POST",
+      headers: { "content-type": "audio/webm" },
+      body: Uint8Array.from([9]),
+    });
+    assert.equal(broke.status, 502);
+    assert.equal(broke.data.error, "Transcription failed.");
+  } finally {
+    delete globalThis.__spielbergTranscribe;
+  }
 
   const out = path.join(dir, "pulled");
   await exec("python3", [
@@ -282,6 +383,14 @@ test("local server stores videos, validates instructions, and serves byte ranges
   });
   assert.equal(denied.status, 401);
   assert.equal(denied.data.passcode, true);
+  globalThis.__spielbergTranscribe = async () => "should not run";
+  const deniedMic = await jsonRequest(`${server.url}/api/transcribe`, {
+    method: "POST",
+    headers: { "content-type": "audio/mp4" },
+    body: Uint8Array.from([1, 2, 3]),
+  });
+  delete globalThis.__spielbergTranscribe;
+  assert.equal(deniedMic.status, 401);
   const openRead = await jsonRequest(`${server.url}/api/instructions?video=sample.mp4`);
   assert.equal(openRead.status, 200);
   const allowed = await jsonRequest(`${server.url}/api/instructions`, {

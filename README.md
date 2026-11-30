@@ -38,7 +38,10 @@ Create the project from this repo. Do not change these unless a setting below sa
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `BLOB_READ_WRITE_TOKEN` | Yes, on Vercel | Set by connecting the Blob store. Do not type a token in by hand and do not commit one. |
-| `EDITOR_PASSCODE` | No | When set to a non-empty value, uploads, saves, deletes, and Send to Spielberg must send it in the `X-Editor-Passcode` header. When unset or empty, those actions are open. Reads stay open either way. Mark it Sensitive. Never commit it. |
+| `EDITOR_PASSCODE` | No | When set to a non-empty value, uploads, saves, deletes, Send to Spielberg, and transcription must send it in the `X-Editor-Passcode` header. When unset or empty, those actions are open. Reads stay open either way. Mark it Sensitive. Never commit it. |
+| `SPIELBERG_NOTIFY_URL` | No | Where Send to Spielberg POSTs `clip_ready`. Used only when the signing secret is set too. |
+| `SPIELBERG_NOTIFY_SIGNING_SECRET` | No | HMAC key for `X-Spielberg-Signature`. Never log it or commit it. |
+| `VERCEL_OIDC_TOKEN` | On Vercel | Injected for the deployment. `/api/transcribe` uses it to call the AI Gateway. No separate model API key. |
 
 Add `EDITOR_PASSCODE` for Production (and Preview, if preview deployments should be locked too). The browser stores the value in `localStorage` after it is entered once.
 
@@ -64,11 +67,11 @@ Under the preview, a filmstrip of frames stays under a fixed center playhead. Sw
 
 Draw is an overlay on the preview: Point, Freehand, Arrow, Box, or Circle, plus color, undo, and clear. Coordinates are normalized 0–1. While a finger is drawing, the page does not scroll.
 
-The bottom bar opens a sheet for Trim, Cut, Caption, Notes, or Zoom. More holds Color grade and Speed change. Each sheet has Save. Notes for Spielberg are optional on every action. The Notes sheet, or notes with no other action, saves a notes-only instruction at the current frame with action `note` and no required region. The mic on that sheet, and the Mic button on the bar, listen with the browser speech API (`en-US`, interim text in the box, tap again to stop). Saving that text is the same as typing it. If the words came from the mic, the instruction includes `"source": "voice"`. If this browser has no speech recognition, or the microphone permission is denied, the sheet says to use the keyboard's microphone instead.
+The bottom bar opens a sheet for Trim, Cut, Caption, Notes, or Zoom. More holds Color grade and Speed change. Each sheet has Save. Notes for Spielberg are optional on every action. The Notes sheet, or notes with no other action, saves a notes-only instruction at the current frame with action `note` and no required region. The mic beside the notes box, and the Mic button on the bar, record with `getUserMedia` and `MediaRecorder` (`audio/mp4`, then `audio/webm;codecs=opus`, then `audio/webm`). The bar button opens Notes and starts recording. The sheet shows a red “Recording… tap to stop” state with a timer and stops at 120 seconds. Tap again to stop. The audio is posted to `/api/transcribe`, which calls the Vercel AI Gateway with OIDC through the AI SDK (`openai/gpt-4o-mini-transcribe`). The returned text is appended to the notes box. Saving it is the same as typing, and the instruction includes `"source": "voice"`. Permission denied, no audio, a failed transcription, and an empty transcription each show a message in the sheet. Web Speech is only a fallback when `MediaRecorder` is missing: one shot, `continuous` off, no automatic restart, and every error is shown. If voice input cannot run at all, the sheet says to use the keyboard's microphone.
 
 Trim asks for an in frame and an out frame. Set in and Set out copy the playhead. Nothing is cut on the file.
 
-Send to Spielberg does not message anyone and does not edit the video. It writes `ready/<filename>.json` with `sent_at` and the current instruction count, then shows “Marked ready for Spielberg”.
+Send to Spielberg does not edit the video. It writes `ready/<filename>.json` with `sent_at` and the current instruction count. If `SPIELBERG_NOTIFY_URL` and `SPIELBERG_NOTIFY_SIGNING_SECRET` are both set, it then POSTs a `clip_ready` JSON body to that URL, signed with the header `X-Spielberg-Signature` whose value is `t=<unix seconds>,v1=<hex>`, where the hex is HMAC-SHA256 of the signing secret over the exact string `t.rawBody`. A notify failure does not undo the ready marker. The toast is “Sent to Spielberg ✓” when the POST succeeds, “Marked ready, but Spielberg couldn't be notified” when it fails, and “Marked ready for Spielberg” when those env vars are unset. The secrets are never logged or returned.
 
 Save is rejected, on the page and again on the server, until every required field is present. The error lists the missing keys. Nothing is filled in with a default.
 
@@ -155,7 +158,8 @@ api/auth.js             whether a passcode is required
 api/videos.js           list videos
 api/meta.js             frame rate, size, duration
 api/instructions.js     get, save, delete
-api/ready.js            mark a clip ready for Spielberg
+api/ready.js            mark a clip ready and optionally notify Spielberg
+api/transcribe.js       turn a microphone recording into notes text
 api/upload.js           Blob client-upload token
 api/local-put.js        dev-only direct upload
 api/file.js             thumbnails, and local video bytes with Range

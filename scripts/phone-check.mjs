@@ -126,9 +126,8 @@ try {
     if (document.querySelector("#btn-mic").classList.contains("live")) return "listening";
     return status.textContent || "";
   })()`, "voice");
-  if (voice !== "listening" && !voice.includes("Voice input isn't available")) {
-    throw new Error(`unexpected voice state: ${voice}`);
-  }
+  const voiceOk = /listening|Recording|Transcribing|Microphone permission|Voice input isn't available|No audio captured|Transcription failed/i.test(voice);
+  if (!voiceOk) throw new Error(`unexpected voice state: ${voice}`);
   const shot = await send("Page.captureScreenshot", { format: "png" }, sessionId);
   const screenshot = path.join(outDir, "phone-390x844.png");
   await writeFile(screenshot, Buffer.from(shot.data, "base64"));
