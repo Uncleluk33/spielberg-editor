@@ -36,9 +36,18 @@ export async function POST(request) {
     return json(200, { ok: true, text });
   } catch (error) {
     const unavailable = error && error.code === "unavailable";
+    const detail = redactError(error);
+    console.error("transcribe:", detail.slice(0, 400));
     return json(unavailable ? 503 : 502, {
       ok: false,
       error: unavailable ? "Transcription isn't available." : "Transcription failed.",
     });
   }
+}
+
+function redactError(error) {
+  const message = error instanceof Error ? `${error.name}: ${error.message}` : "Transcription failed.";
+  return message
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[jwt]");
 }
